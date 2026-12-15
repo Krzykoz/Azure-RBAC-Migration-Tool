@@ -36,7 +36,7 @@ interface UseManualRoles {
  * resolved `activeRoles` for the chosen source plus a human-readable status.
  */
 export const useManualRoles = (): UseManualRoles => {
-  const [roleSource, setRoleSource] = useState<RoleSource>('builtin');
+  const [roleSource, setSource] = useState<RoleSource>('builtin');
 
   // Paste source
   const [pasteJson, setPasteJson] = useState('');
@@ -78,6 +78,14 @@ export const useManualRoles = (): UseManualRoles => {
     if (value === token) return;
     restart(true);
     setTokenState(value);
+  };
+
+  const setRoleSource = (source: RoleSource) => {
+    if (roleSource === 'token' && source !== 'token') {
+      restart(true);
+      setTokenState('');
+    }
+    setSource(source);
   };
 
   const builtInRoles = useMemo(() => getBuiltInKeyVaultRoles(), []);

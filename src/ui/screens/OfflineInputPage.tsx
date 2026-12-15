@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { KeyVault, RoleDefinition } from '../../core/types';
-import { parseKeyVaultResponse, KeyVaultResponse } from '../../azure/parsers';
-import { normalizeRoleDefinitions } from '../../core/roles/normalization';
+import { parseKeyVaultResponse } from '../../azure/parsers';
+import { parseRolesJson } from '../../core/roles/normalization';
 import { defaultPermissionCatalog } from '../../core/analysis/permissionCatalog';
+import { isKeyVaultDataRole } from '../../core/analysis/coverage';
 import { parseVaultResourceId } from '../../core/export/tabular';
 import { ArrowLeftIcon, CheckCircleIcon } from '../icons';
 import { CopyableCommand } from '../primitives/CopyableCommand';
@@ -29,63 +30,10 @@ export const OfflineInputPage: React.FC<OfflineInputPageProps> = ({
         throw new Error('Both Vault Data and Role Data are required.');
       }
 
-      const parsedVaultsRaw = JSON.parse(vaultJson);
-      const parsedRolesRaw = JSON.parse(roleJson);
-      const target = targetResourceId.trim();
-      if (target) parseVaultResourceId(target);
-
-      let vaultList: KeyVaultResponse[] = [];
-
-      // Handle different input formats for vaults
-      if (
-        !Array.isArray(parsedVaultsRaw) &&
-        parsedVaultsRaw.permissions &&
-        parsedVaultsRaw.objectId
-      ) {
-        // Single Access Policy Object
-        vaultList = [createOfflineVault([parsedVaultsRaw], target)];
-      } else if (
-        Array.isArray(parsedVaultsRaw) &&
-        parsedVaultsRaw.length > 0 &&
-        parsedVaultsRaw[0].permissions &&
-        parsedVaultsRaw[0].objectId
-      ) {
-        // List of Access Policies
-        vaultList = [createOfflineVault(parsedVaultsRaw, target)];
-      } else if (parsedVaultsRaw.value && Array.isArray(parsedVaultsRaw.value)) {
-        // Standard Key Vault List Response
-        vaultList = parsedVaultsRaw.value;
-      } else if (parsedVaultsRaw.id && parsedVaultsRaw.properties) {
-        // Single Key Vault Response
-        vaultList = [parsedVaultsRaw];
-      } else if (
-        Array.isArray(parsedVaultsRaw) &&
-        parsedVaultsRaw.length > 0 &&
-        parsedVaultsRaw[0].id
-      ) {
-        // Direct array of Key Vaults
-        vaultList = parsedVaultsRaw;
-      } else {
-        vaultList = Array.isArray(parsedVaultsRaw)
-          ? parsedVaultsRaw
-          : parsedVaultsRaw.value || [];
-      }
-
-      if (!vaultList || vaultList.length === 0) {
-        throw new Error(
-          'No valid Key Vault data found. Ensure it is an Access Policy, List of Policies, or Key Vault object(s).'
-        );
-      }
-
-      // Normalize roles (handles CLI flat format, ARM nested format, and envelopes)
-      const roleList = normalizeRoleDefinitions(parsedRolesRaw);
-      if (roleList.length === 0) {
-        throw new Error('No valid Role Definitions found in JSON.');
-      }
-
-      const vaults = vaultList.map((v) => parseKeyVaultResponse(v, {}));
-      vaults.forEach((vault) => vault.accessPolicies.forEach((policy) => defaultPermissionCatalog.getRequiredActions(policy)));
-      onStart(vaults, roleList);
+      const vaults = parseOfflineVaults(JSON.parse(vaultJson), targetResourceId.trim());
+      const roles = parseRolesJson(roleJson).filter(isKeyVaultDataRole);
+      if (!roles.length) throw new Error('No Key Vault data roles found. Check the role definitions JSON.');
+      onStart(vaults, roles);
     } catch (e: unknown) {
       console.error(e);
       setError(e instanceof Error ? e.message : 'Unable to read the supplied data.');
@@ -93,8 +41,8 @@ export const OfflineInputPage: React.FC<OfflineInputPageProps> = ({
   };
 
   const vaultCommand =
-    'az keyvault show --name <vault-name> --resource-group <resource-group> --query properties.accessPolicies -o json';
-  const roleCommand = `az role definition list -o json --query "[?contains(join(',', permissions[].dataActions[]), 'Microsoft.KeyVault')]"`;
+    'az keyvault show --name <vault-name> --resource-group <resource-group> -o json';
+  const roleCommand = 'az role definition list --scope <vault-resource-id> -o json';
 
   return (
     <div className="min-h-[calc(100svh-3rem)] flex items-start justify-center p-3 bg-neutral-100 dark:bg-neutral-900 sm:items-center sm:p-4">
@@ -105,13 +53,13 @@ export const OfflineInputPage: React.FC<OfflineInputPageProps> = ({
             className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-full transition-colors"
             aria-label="Back"
           >
-            <ArrowLeftIcon className="w-5 h-5 text-neutral-600 dark:text-neutral-400" />
+            <ArrowLeftIcon className="w-5 h-5 text-neutral-700 dark:text-neutral-400" />
           </button>
           <div>
             <h2 className="text-2xl font-semibold text-neutral-900 dark:text-white">
               Offline Mode
             </h2>
-            <p className="text-neutral-600 dark:text-neutral-400 text-sm">
+            <p className="text-neutral-700 dark:text-neutral-400 text-sm">
               Manually provide JSON data to run analysis without connecting to Azure.
             </p>
           </div>
@@ -121,9 +69,9 @@ export const OfflineInputPage: React.FC<OfflineInputPageProps> = ({
           {/* Vault Input */}
           <div>
             <label htmlFor="offline-policies" className="block text-sm font-bold text-neutral-800 dark:text-neutral-200 mb-1.5">
-              1. Access Policies JSON <span className="text-red-500">*</span>
+              1. Key Vault or Access Policies JSON <span className="text-red-500">*</span>
             </label>
-            <p className="text-xs text-neutral-500 dark:text-neutral-400 mb-2">
+            <p className="text-xs text-neutral-700 dark:text-neutral-400 mb-2">
               Run this command for a specific Key Vault:
             </p>
             <CopyableCommand command={vaultCommand} commandId="vault" />
@@ -141,8 +89,8 @@ export const OfflineInputPage: React.FC<OfflineInputPageProps> = ({
             <label htmlFor="offline-roles" className="block text-sm font-bold text-neutral-800 dark:text-neutral-200 mb-1.5">
               2. Role Definitions JSON <span className="text-red-500">*</span>
             </label>
-            <p className="text-xs text-neutral-500 dark:text-neutral-400 mb-2">
-              Run this command to get available RBAC roles:
+            <p className="text-xs text-neutral-700 dark:text-neutral-400 mb-2">
+              Use the vault ID from step 1 to list roles at the target scope:
             </p>
             <CopyableCommand command={roleCommand} commandId="role" />
             <textarea
@@ -192,19 +140,36 @@ export const OfflineInputPage: React.FC<OfflineInputPageProps> = ({
   );
 };
 
-// Wraps standalone access policies in a synthetic vault so the normal
-// analysis pipeline can consume them.
-function createOfflineVault(
-  accessPolicies: NonNullable<KeyVaultResponse['properties']['accessPolicies']>,
-  resourceId: string
-): KeyVaultResponse {
-  return {
-    id: resourceId || '/subscriptions/offline-sub/resourceGroups/offline-rg/providers/Microsoft.KeyVault/vaults/Offline-Vault-Input',
-    name: resourceId ? parseVaultResourceId(resourceId).vaultName : 'Offline-Vault-Input',
-    location: 'unknown',
-    properties: {
-      sku: { name: 'standard' },
-      accessPolicies,
-    },
-  };
+export function parseOfflineVaults(input: unknown, target: string): KeyVault[] {
+  const entries: unknown[] = Array.isArray(input) ? input
+    : input && typeof input === 'object' && 'value' in input && Array.isArray(input.value)
+      ? input.value : [input];
+  const first = entries[0];
+  if (!first || typeof first !== 'object') throw new Error('Provide a vault or a nonempty list of access policies.');
+  const policyOnly = 'objectId' in first || 'permissions' in first;
+  const targetName = target && parseVaultResourceId(target).vaultName;
+  const vaults = policyOnly ? [{
+    ...parseKeyVaultResponse({
+      id: target || '/subscriptions/offline-sub/resourceGroups/offline-rg/providers/Microsoft.KeyVault/vaults/Offline-Vault-Input',
+      name: targetName || 'Offline-Vault-Input',
+      location: 'unknown',
+      properties: { accessPolicies: entries },
+    }, {}),
+    syntheticScope: !target,
+  }] : entries.map((entry) => parseKeyVaultResponse(entry, {}));
+
+  const seen = new Set<string>();
+  for (const vault of vaults) {
+    const id = vault.id.toLowerCase();
+    if (target && id !== target.toLowerCase()) {
+      throw new Error('Target vault resource ID conflicts with the supplied vault JSON. Clear the target or correct the data.');
+    }
+    if (seen.has(id)) throw new Error(`Duplicate vault ID: ${vault.id}.`);
+    seen.add(id);
+    if (id.startsWith('/subscriptions/') && !id.endsWith(`/vaults/${vault.name.toLowerCase()}`)) {
+      throw new Error(`Vault name "${vault.name}" does not match its resource ID.`);
+    }
+    vault.accessPolicies.forEach((policy) => defaultPermissionCatalog.getRequiredActions(policy));
+  }
+  return vaults;
 }

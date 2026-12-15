@@ -19,8 +19,7 @@ import { dirname, join } from 'node:path';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const OUTPUT_PATH = join(__dirname, '..', 'src', 'assets', 'builtInKeyVaultRoles.json');
 
-const AZ_QUERY =
-    "[?contains(to_string(permissions[].dataActions[]), 'Microsoft.KeyVault')]";
+const AZ_QUERY = "[?roleType=='BuiltInRole']";
 
 const isKeyVaultDataRole = (role) =>
     Array.isArray(role?.permissions) &&
@@ -57,8 +56,7 @@ const main = () => {
 
     // Keep built-in roles with a Key Vault data action; strip volatile fields az adds.
     const value = roles
-        .filter((r) => (r.roleType || r.type) && isKeyVaultDataRole(r))
-        .filter((r) => (r.roleType ? r.roleType === 'BuiltInRole' : true))
+        .filter((r) => r.roleType === 'BuiltInRole' && isKeyVaultDataRole(r))
         .map((r) => ({
             assignableScopes: r.assignableScopes ?? ['/'],
             description: r.description ?? r.roleName ?? '',
@@ -71,7 +69,7 @@ const main = () => {
                 notDataActions: p.notDataActions ?? [],
             })),
             roleName: r.roleName,
-            roleType: r.roleType ?? 'BuiltInRole',
+            roleType: r.roleType,
             type: r.type ?? 'Microsoft.Authorization/roleDefinitions',
         }))
         .sort((a, b) => a.roleName.localeCompare(b.roleName));

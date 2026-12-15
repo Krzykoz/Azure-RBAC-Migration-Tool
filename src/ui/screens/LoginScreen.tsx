@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { validateToken } from '../../azure/client';
 import { WifiOffIcon, ShieldCheckIcon } from '../icons';
 import { CopyableCommand } from '../primitives/CopyableCommand';
@@ -18,20 +18,26 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [graphToken, setGraphToken] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const validation = useRef<AbortController | null>(null);
+
+  useEffect(() => () => validation.current?.abort(), []);
 
   const handleLogin = async () => {
-    if (!armToken) return;
+    const token = armToken.trim();
+    if (!token || loading) return;
 
+    const controller = new AbortController();
+    validation.current = controller;
     setLoading(true);
     setError('');
 
     try {
-      await validateToken(armToken);
-      onLogin(armToken, graphToken);
-    } catch (e: any) {
-      setError(e.message || 'Unknown error occurred');
+      await validateToken(token, controller.signal);
+      if (!controller.signal.aborted) onLogin(token, graphToken.trim());
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Connection failed.');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
@@ -70,7 +76,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           <h2 className="text-2xl font-semibold text-neutral-900 dark:text-white mt-2">
             Connect to Azure
           </h2>
-          <p className="text-neutral-600 dark:text-neutral-400 text-sm mt-1">
+          <p className="text-neutral-700 dark:text-neutral-400 text-sm mt-1">
             This tool runs entirely in your browser. Tokens are not stored.
           </p>
         </div>
@@ -81,36 +87,39 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             <label htmlFor="management-token" className="block text-sm font-bold text-neutral-800 dark:text-neutral-200 mb-1.5">
               1. Management Token <span className="text-red-500">*</span>
             </label>
-            <p className="text-xs text-neutral-500 dark:text-neutral-400 mb-2">
+            <p className="text-xs text-neutral-700 dark:text-neutral-400 mb-2">
               Required for listing Subscriptions, Vaults, and Access Policies.
             </p>
             <CopyableCommand command={armCommand} commandId="arm" />
             <textarea
               id="management-token"
+              disabled={loading}
+              required
               spellCheck={false}
               value={armToken}
               onChange={(e) => setArmToken(e.target.value)}
               placeholder="Paste Management token..."
-              className="w-full h-20 p-3 rounded-sm bg-white dark:bg-neutral-900 border border-neutral-400 hover:border-neutral-600 dark:border-neutral-600 dark:hover:border-neutral-400 focus:border-brand-600 focus:ring-1 focus:ring-brand-600 outline-none text-xs font-mono text-neutral-800 dark:text-neutral-200 resize-none transition-colors placeholder-neutral-500"
+              className="w-full h-20 p-3 rounded-sm bg-white dark:bg-neutral-900 border border-neutral-400 hover:border-neutral-600 dark:border-neutral-600 dark:hover:border-neutral-400 focus:border-brand-600 focus:ring-1 focus:ring-brand-600 outline-none text-xs font-mono text-neutral-800 dark:text-neutral-200 resize-none transition-colors placeholder-neutral-700 dark:placeholder-neutral-400"
             />
           </div>
 
           {/* Graph Token Section */}
           <div>
             <label htmlFor="graph-token" className="block text-sm font-bold text-neutral-800 dark:text-neutral-200 mb-1.5">
-              2. Graph Token <span className="text-neutral-400 font-normal">(Optional)</span>
+              2. Graph Token <span className="text-neutral-700 dark:text-neutral-400 font-normal">(Optional)</span>
             </label>
-            <p className="text-xs text-neutral-500 dark:text-neutral-400 mb-2">
+            <p className="text-xs text-neutral-700 dark:text-neutral-400 mb-2">
               Required to see <strong>Names</strong> instead of GUIDs.
             </p>
             <CopyableCommand command={graphCommand} commandId="graph" />
             <textarea
               id="graph-token"
+              disabled={loading}
               spellCheck={false}
               value={graphToken}
               onChange={(e) => setGraphToken(e.target.value)}
               placeholder="Paste Graph token..."
-              className="w-full h-20 p-3 rounded-sm bg-white dark:bg-neutral-900 border border-neutral-400 hover:border-neutral-600 dark:border-neutral-600 dark:hover:border-neutral-400 focus:border-brand-600 focus:ring-1 focus:ring-brand-600 outline-none text-xs font-mono text-neutral-800 dark:text-neutral-200 resize-none transition-colors placeholder-neutral-500"
+              className="w-full h-20 p-3 rounded-sm bg-white dark:bg-neutral-900 border border-neutral-400 hover:border-neutral-600 dark:border-neutral-600 dark:hover:border-neutral-400 focus:border-brand-600 focus:ring-1 focus:ring-brand-600 outline-none text-xs font-mono text-neutral-800 dark:text-neutral-200 resize-none transition-colors placeholder-neutral-700 dark:placeholder-neutral-400"
             />
           </div>
 
@@ -123,7 +132,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           <div className="flex flex-col items-end gap-3 pt-2">
             <button
               onClick={handleLogin}
-              disabled={loading || !armToken}
+              disabled={loading || !armToken.trim()}
               className="w-full bg-brand-600 hover:bg-brand-700 text-white font-semibold py-2 px-6 rounded-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
             >
               {loading ? 'Verifying...' : 'Connect'}

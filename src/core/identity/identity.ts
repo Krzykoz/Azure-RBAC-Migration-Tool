@@ -12,6 +12,11 @@ export type ResolvedNames = Record<string, { name: string; type: IdentityType }>
 const COMPOUND_IDENTITY_LABEL = 'Compound Identity' as const;
 type DisplayIdentityType = IdentityType | typeof COMPOUND_IDENTITY_LABEL;
 
+const lookup = (names: ResolvedNames, id: string) => {
+  const key = Object.hasOwn(names, id) ? id : id.toLowerCase();
+  return Object.hasOwn(names, key) ? names[key] : undefined;
+};
+
 /**
  * A compound identity restricts a principal to acting through a particular application:
  * it carries both an `objectId` and a non-empty `applicationId`.
@@ -29,7 +34,10 @@ export const isCompoundIdentity = (
 export const resolveIdentityType = (
   policy: Pick<AccessPolicyEntry, 'objectId' | 'type'>,
   resolvedNames: ResolvedNames
-): IdentityType => resolvedNames[policy.objectId]?.type || policy.type || 'Unknown';
+): IdentityType => {
+  const type = lookup(resolvedNames, policy.objectId)?.type;
+  return type && type !== 'Unknown' ? type : policy.type || 'Unknown';
+};
 
 /** The type to show/group by, collapsing compound identities to a single label. */
 export const displayIdentityType = (
@@ -72,7 +80,7 @@ export const resolveAppName = (
 ): string | undefined => {
   if (!isCompoundIdentity(policy)) return undefined;
   const appId = policy.applicationId!;
-  return resolvedNames[appId]?.name || appId;
+  return lookup(resolvedNames, appId)?.name || appId;
 };
 
 interface IdentityDescriptor {
@@ -108,7 +116,7 @@ export const describeIdentity = (
   const appName = resolveAppName(policy, resolvedNames);
 
   const baseName =
-    resolvedNames[policy.objectId]?.name || policy.displayName || options.fallbackName;
+    lookup(resolvedNames, policy.objectId)?.name || policy.displayName || options.fallbackName;
 
   const displayName =
     isCompound && baseName ? `${baseName} on behalf of (${appName})` : baseName;

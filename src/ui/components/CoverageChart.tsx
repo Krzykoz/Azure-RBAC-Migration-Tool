@@ -9,9 +9,9 @@ interface ChartRow {
 }
 
 const SEGMENTS = [
-  { key: 'coveragePct', bar: '#107c10', label: '#0b5a0b' },
-  { key: 'excessPct', bar: '#ffaa44', label: '#cc7a00' },
-  { key: 'missingPct', bar: '#d13438', label: '#a31a1e' },
+  { key: 'coveragePct', name: 'Covered', bar: '#107c10', label: '#ffffff' },
+  { key: 'excessPct', name: 'Excess', bar: '#ffaa44', label: '#323130' },
+  { key: 'missingPct', name: 'Missing', bar: '#d13438', label: '#ffffff' },
 ] as const;
 
 const BAND = 80;
@@ -58,7 +58,7 @@ const Bars: React.FC<{ datum: CoverageChartDatum; center: number }> = ({ datum, 
   });
 };
 
-export const CoverageChart: React.FC<{ rows: ChartRow[] }> = ({ rows }) => {
+export const CoverageChart: React.FC<{ rows: ChartRow[]; interactiveReport: boolean }> = ({ rows, interactiveReport }) => {
   const width = Math.max(LEFT + rows.length * BAND + 20, 320);
   const selected = rows.map((row) => row.data[row.selectedIdx]);
   const sum = (key: 'coveragePct' | 'rawMissing' | 'rawExcess') => selected.reduce((total, d) => total + d[key], 0);
@@ -72,7 +72,15 @@ export const CoverageChart: React.FC<{ rows: ChartRow[] }> = ({ rows }) => {
   return (
     <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-4">
       <div className="min-w-0 rounded border border-neutral-200 bg-neutral-50 p-3 dark:border-neutral-700 dark:bg-neutral-900/30 sm:p-4 lg:col-span-3">
-        <h4 className="text-xs font-semibold text-neutral-700 dark:text-neutral-400 uppercase tracking-wider mb-4">Coverage Distribution</h4>
+        <h3 className="text-xs font-semibold text-neutral-700 dark:text-neutral-400 uppercase tracking-wider mb-2">Coverage Distribution</h3>
+        <div className="flex flex-wrap gap-4 mb-4 text-xs">
+          {SEGMENTS.map((segment) => (
+            <span key={segment.key} className="inline-flex items-center gap-1">
+              <svg width="12" height="12" aria-hidden="true"><rect width="12" height="12" rx="2" fill={segment.bar} /></svg>
+              {segment.name}
+            </span>
+          ))}
+        </div>
         <div className="overflow-x-auto overflow-y-hidden">
           <svg width={width} height={HEIGHT} viewBox={`0 0 ${width} ${HEIGHT}`} role="img" aria-label="Coverage distribution chart" className="mx-auto block">
             {[0, 25, 50, 75, 100].map((tick) => {
@@ -80,13 +88,13 @@ export const CoverageChart: React.FC<{ rows: ChartRow[] }> = ({ rows }) => {
               return (
                 <g key={tick}>
                   <line x1={LEFT} y1={y} x2={width - 10} y2={y} strokeDasharray="3 3" className="stroke-neutral-200 dark:stroke-neutral-700" />
-                  <text x={LEFT - 6} y={y + 3} textAnchor="end" fontSize={10} className="fill-neutral-600 dark:fill-neutral-400">{tick}%</text>
+                  <text x={LEFT - 6} y={y + 3} textAnchor="end" fontSize={10} className="fill-neutral-700 dark:fill-neutral-400">{tick}%</text>
                 </g>
               );
             })}
             {rows.map((row, i) => {
               const center = LEFT + i * BAND + BAND / 2;
-              return row.data.map((d, idx) => (
+              return row.data.map((d, idx) => !interactiveReport && idx !== row.selectedIdx ? null : (
                 <g
                   key={`${row.rowId}-${idx}`}
                   data-row={row.rowId}
@@ -104,7 +112,7 @@ export const CoverageChart: React.FC<{ rows: ChartRow[] }> = ({ rows }) => {
                     y={BASE + 14}
                     textAnchor="end"
                     fontSize={10}
-                    className="fill-neutral-600 dark:fill-neutral-400"
+                    className="fill-neutral-700 dark:fill-neutral-400"
                     transform={`rotate(-45, ${center}, ${BASE + 14})`}
                   >
                     {d.name.length > 12 ? `${d.name.substring(0, 12)}...` : d.name}

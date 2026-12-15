@@ -11,9 +11,8 @@ import {
   parseGraphResponse,
 } from './parsers';
 import { AZURE_API_VERSIONS, AZURE_ENDPOINTS, ANALYSIS_CONSTANTS } from '../core/constants';
-import { actionMatches } from '../core/analysis/actionMatching';
-import { defaultPermissionCatalog } from '../core/analysis/permissionCatalog';
-import { normalizeRoleDefinitions } from '../core/roles/normalization';
+import { isKeyVaultDataRole } from '../core/analysis/coverage';
+import { requireRoleDefinitions } from '../core/roles/normalization';
 
 const { ARM, GRAPH } = AZURE_ENDPOINTS;
 const API = AZURE_API_VERSIONS;
@@ -142,15 +141,8 @@ export const getRoleDefinitions = async (
   const url = `${ARM}/subscriptions/${encodeIdentifier(subscriptionId, 'Subscription ID')}/providers/Microsoft.Authorization/roleDefinitions?api-version=${API.AUTHORIZATION}`;
 
   try {
-    const roles = normalizeRoleDefinitions(await azureFetchAllPages<unknown>(url, token, signal));
-    const knownActions = [...defaultPermissionCatalog.knownActions];
-
-    return roles.filter((role) => role.properties.permissions.some((permission) =>
-      permission.dataActions.some((action) =>
-        action.toLowerCase().includes('microsoft.keyvault') ||
-        knownActions.some((known) => actionMatches(action, known))
-      )
-    ));
+    const roles = requireRoleDefinitions(await azureFetchAllPages<unknown>(url, token, signal));
+    return roles.filter(isKeyVaultDataRole);
   } catch (e) {
     console.error('Failed to fetch role definitions', e);
     throw e;
@@ -165,7 +157,16 @@ export const getRoleAssignments = async (
   const url = `${ARM}/subscriptions/${encodeIdentifier(subscriptionId, 'Subscription ID')}/providers/Microsoft.Authorization/roleAssignments?api-version=${API.AUTHORIZATION}`;
 
   try {
-    return await azureFetchAllPages<RoleAssignment>(url, token, signal);
+    const assignments = await azureFetchAllPages<RoleAssignment>(url, token, signal);
+    for (const [index, assignment] of assignments.entries()) {
+      const props = assignment?.properties;
+      if (!props || [props.principalId, props.scope, props.roleDefinitionId].some(
+        (value) => typeof value !== 'string' || !value.trim()
+      ) || (props.condition != null && typeof props.condition !== 'string')) {
+        throw new AzureError(`Invalid role assignment at index ${index}. Cannot determine existing coverage.`);
+      }
+    }
+    return assignments;
   } catch (e) {
     console.error('Failed to fetch role assignments', e);
     throw e;
@@ -235,7 +236,8 @@ export const resolveBatchIdentities = async (
           value: [{ ...principal, '@odata.type': '#microsoft.graph.servicePrincipal' }],
         });
         Object.assign(results, resolved);
-        if (resolved[principal.id]) results[appId] = resolved[principal.id];
+        const identity = resolved[principal.id.toLowerCase()];
+        if (identity) results[appId.toLowerCase()] = identity;
       } catch (e) {
         console.warn(`Graph application resolution failed for ${appId}`, e);
       }

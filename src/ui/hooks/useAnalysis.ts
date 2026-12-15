@@ -6,7 +6,7 @@ import {
   MigrationAnalysis,
   IdentityType,
 } from '../../core/types';
-import { analyzePolicies, analyzeExistingCoverage } from '../../core/analysis/engine';
+import { analyzeVault } from '../../core/analysis/engine';
 import { pickRecommendedIndex } from '../../core/presentation/recommendationPicker';
 import { getPolicyKey } from '../../core/identity/policyKey';
 import { resolveIdentityType } from '../../core/identity/identity';
@@ -14,9 +14,10 @@ import { resolveIdentityType } from '../../core/identity/identity';
 interface UseAnalysisProps {
   selectedVault: KeyVault | null;
   availableRoles: RoleDefinition[];
-  roleAssignments: RoleAssignment[];
+  roleAssignments: RoleAssignment[] | undefined;
   resolvedNames: Record<string, { name: string; type: IdentityType }>;
   includeCustomRoles: boolean;
+  planFromScratch?: boolean;
 }
 
 interface UseAnalysisResult {
@@ -36,44 +37,39 @@ export const useAnalysis = ({
   roleAssignments,
   resolvedNames,
   includeCustomRoles,
+  planFromScratch,
 }: UseAnalysisProps): UseAnalysisResult => {
   const [results, setResults] = useState<MigrationAnalysis[]>([]);
   const [selectedRoles, setSelectedRoles] = useState<Record<string, number>>({});
-  const [selectedForExport, setSelectedForExport] = useState<Set<string>>(new Set());
-
-  // Filter roles based on custom role toggle
-  const rolesToAnalyze = useMemo(() => {
-    if (includeCustomRoles) return availableRoles;
-    return availableRoles.filter((r) => r.properties.type === 'BuiltInRole');
-  }, [availableRoles, includeCustomRoles]);
+  // Use names as they arrive, but freeze the selection once the user edits it.
+  const [manualSelection, setManualSelection] = useState<Set<string> | null>(null);
+  const selectedForExport = useMemo(() => manualSelection ?? new Set(
+    results.filter((r) => resolveIdentityType(r.originalPolicy, resolvedNames) !== 'Unknown')
+      .map((r) => getPolicyKey(r.originalPolicy))
+  ), [manualSelection, results, resolvedNames]);
+  const setSelectedForExport: UseAnalysisResult['setSelectedForExport'] = (update) => {
+    setManualSelection((prev) => typeof update === 'function' ? update(prev ?? selectedForExport) : update);
+  };
 
   const runAnalysis = useCallback(() => {
     if (!selectedVault) throw new Error('Select a Key Vault before running analysis.');
 
-    // ponytail: synchronous bounded search; no delayed result can cross a vault selection.
-    const enhancedAnalysis = analyzePolicies(selectedVault.accessPolicies, rolesToAnalyze).map((analysis) => ({
-      ...analysis,
-      existingCoverage: analyzeExistingCoverage(
-        analysis.originalPolicy, roleAssignments, availableRoles, selectedVault.id
-      ),
-    }));
+    const enhancedAnalysis = analyzeVault(selectedVault, availableRoles, roleAssignments, includeCustomRoles, planFromScratch);
     const defaults: Record<string, number> = {};
-    const exportIds = new Set<string>();
     enhancedAnalysis.forEach((analysis) => {
       const key = getPolicyKey(analysis.originalPolicy);
       defaults[key] = Math.max(0, pickRecommendedIndex(analysis.recommendations));
-      if (resolveIdentityType(analysis.originalPolicy, resolvedNames) !== 'Unknown') exportIds.add(key);
     });
 
     setResults(enhancedAnalysis);
     setSelectedRoles(defaults);
-    setSelectedForExport(exportIds);
-  }, [selectedVault, rolesToAnalyze, roleAssignments, availableRoles, resolvedNames]);
+    setManualSelection(null);
+  }, [selectedVault, includeCustomRoles, planFromScratch, roleAssignments, availableRoles]);
 
   const clearResults = useCallback(() => {
     setResults([]);
     setSelectedRoles({});
-    setSelectedForExport(new Set());
+    setManualSelection(null);
   }, []);
 
   return {

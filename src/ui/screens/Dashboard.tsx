@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { MigrationStatus, KeyVault, RoleDefinition, Subscription } from '../../core/types';
 import { useAzureData } from '../hooks/useAzureData';
 import { useAnalysis } from '../hooks/useAnalysis';
@@ -6,8 +6,8 @@ import { useExport, EXPORT_FORMATS } from '../hooks/useExport';
 import { ArrowRightIcon, ShieldCheckIcon, CheckCircleIcon, DownloadIcon } from '../icons';
 import { SidePanel } from '../components/SidePanel';
 import { AnalysisResults } from '../components/AnalysisResults';
-import { getPolicyKey } from '../../core/identity/policyKey';
-import { isCompoundIdentity, resolveIdentityType } from '../../core/identity/identity';
+import { Checkbox } from '../primitives/Checkbox';
+import { isCompoundIdentity } from '../../core/identity/identity';
 
 interface DashboardProps {
   armToken: string;
@@ -23,8 +23,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
   offlineData,
 }) => {
   const [includeCustomRoles, setIncludeCustomRoles] = useState(true);
+  const [planFromScratch, setPlanFromScratch] = useState(false);
   const [analyzed, setAnalyzed] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const {
     subscriptions,
@@ -52,9 +54,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
   } = useAnalysis({
     selectedVault,
     availableRoles,
-    roleAssignments,
+    roleAssignments: offlineData ? undefined : roleAssignments,
     resolvedNames,
     includeCustomRoles,
+    planFromScratch,
   });
 
   const { exportBlocker, handleExport } = useExport({
@@ -83,38 +86,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }
   }, [results, offlineData, resolveIdentities]);
 
-  // Update export selection when resolved names change
-  const autoAddedExportKeys = useRef<Set<string>>(new Set());
-
-  // Reset auto-add tracking whenever a new analysis run produces fresh results.
-  useEffect(() => {
-    autoAddedExportKeys.current = new Set();
-  }, [results]);
-
-  // When identity names/types resolve, auto-include identities that transition from Unknown to a
-  // known type — but only once each, so the user's manual export de-selections are preserved.
-  useEffect(() => {
-    if (results.length === 0) return;
-
-    const newlyKnown: string[] = [];
-    results.forEach((r) => {
-      const key = getPolicyKey(r.originalPolicy);
-      const type = resolveIdentityType(r.originalPolicy, resolvedNames);
-      if (type !== 'Unknown' && !autoAddedExportKeys.current.has(key)) {
-        newlyKnown.push(key);
-      }
-    });
-
-    if (newlyKnown.length === 0) return;
-
-    newlyKnown.forEach((key) => autoAddedExportKeys.current.add(key));
-    setSelectedForExport((prev) => {
-      const next = new Set(prev);
-      newlyKnown.forEach((key) => next.add(key));
-      return next;
-    });
-  }, [resolvedNames, results, setSelectedForExport]);
-
   // Data loading states win; otherwise the outcome of the last analysis run.
   const status =
     dataStatus !== MigrationStatus.IDLE ? dataStatus
@@ -125,6 +96,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const resetAnalysis = () => {
     setAnalyzed(false);
     setAnalysisError(null);
+    setExportError(null);
     clearResults();
   };
 
@@ -141,6 +113,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   };
 
   const handleSelectVault = (vault: KeyVault) => {
+    if (vault === selectedVault) return;
     setSelectedVault(vault);
     resetAnalysis();
   };
@@ -158,6 +131,8 @@ export const Dashboard: React.FC<DashboardProps> = ({
     resetAnalysis();
   };
 
+  const canAnalyze = selectedVault && !selectedVault.enableRbacAuthorization && selectedVault.accessPolicies.length > 0;
+
   const builtInRoleCount = availableRoles.filter(
     (r) => r.properties.type === 'BuiltInRole'
   ).length;
@@ -170,7 +145,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       {/* Breadcrumb Navigation */}
       <nav
         aria-label="Breadcrumb"
-        className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-neutral-600 dark:text-neutral-400 mb-4 sm:mb-6"
+        className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-neutral-700 dark:text-neutral-400 mb-4 sm:mb-6"
       >
         <button
           onClick={resetToSubscriptions}
@@ -180,7 +155,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </button>
         <span aria-hidden="true">/</span>
         <button
-          onClick={resetToVaults}
+          onClick={resetToSubscriptions}
           className={`hover:underline cursor-pointer focus:outline-none focus:ring-2 focus:ring-brand-600 rounded px-1 ${selectedSub ? 'text-neutral-900 dark:text-white font-semibold' : ''
             }`}
         >
@@ -231,10 +206,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
               {/* Export Menu: a native popover anchored under its button (light dismiss and Esc for free) */}
               {status === MigrationStatus.COMPLETE && (
                 <>
+                  <span className="text-sm text-neutral-700 dark:text-neutral-300" role="status">
+                    {selectedForExport.size} of {results.length} selected
+                  </span>
                   <button
                     type="button"
                     popoverTarget="export-menu"
-                    className="[anchor-name:--export-menu] w-full px-4 py-1.5 rounded text-sm font-medium bg-neutral-600 hover:bg-neutral-700 text-white flex items-center justify-center gap-2 transition-colors sm:w-auto"
+                    className="[anchor-name:--export-menu] w-full px-4 py-1.5 rounded text-sm font-medium bg-neutral-700 hover:bg-neutral-800 text-white flex items-center justify-center gap-2 transition-colors sm:w-auto"
                   >
                     <DownloadIcon className="w-4 h-4" /> Export
                   </button>
@@ -252,7 +230,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
                           popoverTarget="export-menu"
                           popoverTargetAction="hide"
                           disabled={blocker !== null}
-                          onClick={() => void handleExport(format)}
+                          onClick={() => {
+                            setExportError(null);
+                            void handleExport(format).catch((error: unknown) => {
+                              setExportError(error instanceof Error ? error.message : 'Unable to generate the export.');
+                            });
+                          }}
                           className="w-full px-4 py-2 text-left text-sm hover:bg-neutral-100 dark:hover:bg-neutral-700 disabled:cursor-not-allowed disabled:text-neutral-600 disabled:hover:bg-transparent transition-colors"
                         >
                           Export as {format.toUpperCase()}
@@ -265,33 +248,34 @@ export const Dashboard: React.FC<DashboardProps> = ({
               )}
 
               {/* Analysis Controls */}
-              {selectedVault && (
-                <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row sm:items-center sm:gap-4">
-                  {/* Custom Role Toggle */}
+              {canAnalyze && (
+                <div className="flex w-full flex-col gap-3 text-sm font-medium sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:gap-4">
                   <label className="flex items-center gap-2 cursor-pointer select-none">
-                    <div className="relative">
-                      <input
-                        type="checkbox"
-                        className="sr-only peer"
-                        checked={includeCustomRoles}
-                        onChange={(e) => setIncludeCustomRoles(e.target.checked)}
-                        disabled={
-                          status === MigrationStatus.COMPLETE ||
-                          status === MigrationStatus.LOADING ||
-                          !!azureError
-                        }
-                      />
-                      <div className="w-9 h-5 bg-neutral-300 dark:bg-neutral-600 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-brand-600"></div>
-                    </div>
-                    <span
-                      className={`text-sm font-medium ${status === MigrationStatus.COMPLETE
-                          ? 'text-neutral-400'
-                          : 'text-neutral-700 dark:text-neutral-300'
-                        }`}
-                    >
-                      Include Custom Roles
-                    </span>
+                    <Checkbox
+                      label="Include Custom Roles"
+                      checked={includeCustomRoles}
+                      onChange={(checked) => {
+                        setIncludeCustomRoles(checked);
+                        resetAnalysis();
+                      }}
+                      disabled={status === MigrationStatus.LOADING || !!azureError}
+                    />
+                    Include Custom Roles
                   </label>
+                  {!offlineData && (
+                    <label className="flex items-center gap-2 cursor-pointer select-none">
+                      <Checkbox
+                        label="Plan from scratch"
+                        checked={planFromScratch}
+                        onChange={(checked) => {
+                          setPlanFromScratch(checked);
+                          resetAnalysis();
+                        }}
+                        disabled={status === MigrationStatus.LOADING || !!azureError}
+                      />
+                      Plan from scratch
+                    </label>
+                  )}
 
                   {/* Analyze Button */}
                   <button
@@ -323,6 +307,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
           {/* Workspace Content */}
           <div className="min-w-0 p-4 sm:p-6 flex-1">
+            {exportError && <p role="alert" className="mb-4 text-sm text-red-800 dark:text-red-300">Export failed: {exportError}</p>}
+            {status === MigrationStatus.LOADING && (
+              <p role="status" className="text-sm text-neutral-700 dark:text-neutral-300">
+                {selectedSub ? 'Loading vaults, roles and assignments…' : 'Loading subscriptions…'}
+              </p>
+            )}
             {status === MigrationStatus.ERROR && (
               <div role="alert" className="rounded border border-red-200 bg-red-50 p-4 text-sm text-red-800 dark:border-red-900 dark:bg-red-900/20 dark:text-red-300">
                 <p className="font-semibold">{analysisError || azureError || 'Unable to complete the operation.'}</p>
@@ -331,7 +321,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             )}
             {/* Empty State - No Vault Selected */}
             {status === MigrationStatus.IDLE && !selectedVault && (
-              <div className="h-full flex flex-col items-center justify-center text-center text-neutral-500 dark:text-neutral-400">
+              <div className="h-full flex flex-col items-center justify-center text-center text-neutral-700 dark:text-neutral-400">
                 <div className="bg-neutral-100 dark:bg-neutral-700/50 p-6 rounded-full mb-4">
                   <ShieldCheckIcon className="w-12 h-12 text-neutral-400 dark:text-neutral-500" />
                 </div>
@@ -345,7 +335,14 @@ export const Dashboard: React.FC<DashboardProps> = ({
             )}
 
             {/* Ready State - Vault Selected */}
-            {status === MigrationStatus.IDLE && selectedVault && (
+            {status === MigrationStatus.IDLE && selectedVault && !canAnalyze && (
+              <p role="status" className="text-sm text-neutral-700 dark:text-neutral-300">
+                {selectedVault.enableRbacAuthorization
+                  ? 'This vault already uses Azure RBAC. Azure ignores its legacy access policies, so there is nothing to migrate.'
+                  : 'This vault has no access policies to migrate.'}
+              </p>
+            )}
+            {status === MigrationStatus.IDLE && selectedVault && canAnalyze && (
               <div className="h-full flex flex-col items-center justify-center">
                 <div className="w-full max-w-2xl text-center">
                   <h3 className="text-xl font-semibold text-neutral-900 dark:text-neutral-100 mb-2">
@@ -358,12 +355,19 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     </strong>{' '}
                     legacy access policies defined.
                   </p>
-                  <p className="text-sm text-neutral-600 dark:text-neutral-400 mb-8">
+                  {!offlineData && (
+                    <p className="mb-2 text-sm text-neutral-700 dark:text-neutral-300">
+                      {planFromScratch
+                        ? 'Find a complete role combination without relying on existing assignments.'
+                        : 'Keep existing assignments and recommend roles only for missing permissions.'}
+                    </p>
+                  )}
+                  <p className="text-sm text-neutral-700 dark:text-neutral-400 mb-8">
                     We have loaded{' '}
                     <strong className="text-neutral-900 dark:text-neutral-200">
                       {availableRoles.length}
                     </strong>{' '}
-                    RBAC roles (Built-in & Custom) from your subscription to find the best match.
+                    RBAC roles from {offlineData ? 'the supplied JSON' : 'your subscription'}.
                   </p>
 
                   <div className="grid grid-cols-1 gap-3 mb-8 sm:grid-cols-3 sm:gap-4">

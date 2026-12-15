@@ -1,4 +1,4 @@
-import { RoleDefinition, SuggestedRole } from '../types';
+import { ExistingCoverageResult, RoleDefinition, SuggestedRole } from '../types';
 import { StrategyConfig } from '../constants';
 import { calculateCoverage, RoleCoverage } from './coverage';
 import { defaultPermissionCatalog, PermissionCatalog } from './permissionCatalog';
@@ -50,7 +50,12 @@ const uniqueIgnoringCase = (actions: string[]): string[] =>
   Array.from(new Map(actions.map((action) => [action.toLowerCase(), action])).values());
 
 /** Roles that cover something, minus interchangeable duplicates and roles another role beats outright. */
-const toCandidates = (required: Set<string>, roles: RoleDefinition[], catalog: PermissionCatalog): Candidate[] => {
+const toCandidates = (
+  required: Set<string>,
+  roles: RoleDefinition[],
+  catalog: PermissionCatalog,
+  alreadyGranted: ReadonlySet<string>
+): Candidate[] => {
   const bitOf = new Map<string, bigint>();
   const toBits = (actions: Set<string>): bigint => {
     let bits = 0n;
@@ -67,6 +72,10 @@ const toCandidates = (required: Set<string>, roles: RoleDefinition[], catalog: P
   for (const role of roles) {
     const coverage = calculateCoverage(required, role, catalog);
     if (coverage.covered.size === 0) continue;
+    // Previously granted actions are neither missing nor additional access.
+    for (const action of coverage.excess) {
+      if (alreadyGranted.has(action.toLowerCase())) coverage.excess.delete(action);
+    }
     const candidate = { role, ...coverage, coveredBits: toBits(coverage.covered), excessBits: toBits(coverage.excess) };
     const signature = `${candidate.coveredBits}/${candidate.excessBits}`;
     if (signatures.has(signature)) continue;
@@ -95,8 +104,7 @@ const bestRoleSet = (required: Set<string>, candidates: Candidate[], config: Str
   const beats = (covered: number, value: number): boolean => !best ||
     (coverageFirst && covered !== best.covered ? covered > best.covered : value > best.score + EPSILON);
 
-  // ponytail: exact set-cover branch-and-bound, exponential in the worst case; fine for the
-  // ~10 built-ins plus tens of custom roles. Move to a worker or an ILP solver if tenants have hundreds.
+  // Exact set-cover branch-and-bound, exponential in the worst case.
   const search = (picked: Candidate[], allowed: Candidate[], coveredBits: bigint, excessBits: bigint): void => {
     const covered = bitCount(coveredBits);
     const excess = bitCount(excessBits);
@@ -186,11 +194,38 @@ export const recommendRoles = (
   required: Set<string>,
   roles: RoleDefinition[],
   strategies: readonly StrategyConfig[],
-  catalog: PermissionCatalog = defaultPermissionCatalog
+  catalog: PermissionCatalog = defaultPermissionCatalog,
+  existing?: ExistingCoverageResult
 ): SuggestedRole[] => {
+  if (!strategies.length) return [];
   const normalized = new Set(uniqueIgnoringCase(Array.from(required)));
-  const candidates = toCandidates(normalized, roles, catalog);
-  return strategies.map((config) => bestRoleSet(normalized, candidates, config));
+  const covered = existing?.coveredPermissions ?? [];
+  const granted = new Set([...covered, ...(existing?.excessPermissions ?? [])].map((action) => action.toLowerCase()));
+  const missing = existing ? new Set(existing.missingPermissions) : normalized;
+  if (missing.size === 0) {
+    return [{
+      strategy: 'No change',
+      roleName: 'No additional role needed',
+      roleNames: [],
+      reasoning: normalized.size ? 'Existing assignments cover the policy.' : 'This policy requests no permissions.',
+      confidence: 100,
+      coveredPermissions: covered,
+      missingPermissions: [],
+      excessPermissions: [],
+      roleBreakdown: [],
+    }];
+  }
+  const candidates = toCandidates(missing, roles, catalog, granted);
+  return strategies.map((config) => {
+    const recommendation = bestRoleSet(missing, candidates, config);
+    if (!covered.length) return recommendation;
+    const combined = [...covered, ...recommendation.coveredPermissions];
+    return {
+      ...recommendation,
+      coveredPermissions: combined,
+      confidence: calculateConfidence(normalized.size, combined.length),
+    };
+  });
 };
 
 export const runWeightedAnalysis = (

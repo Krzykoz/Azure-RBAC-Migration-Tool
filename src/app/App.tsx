@@ -7,7 +7,7 @@ import { ManualModePage } from '../ui/screens/ManualModePage';
 import { getUserNameFromToken, getTenantIdFromToken } from '../core/token/jwt';
 import { getTenants } from '../azure/client';
 import { KeyVault, RoleDefinition } from '../core/types';
-import { Theme, resolveInitialTheme, applyTheme } from './theme';
+import { Theme, applyTheme } from './theme';
 
 type OfflineData = { vaults: KeyVault[]; roles: RoleDefinition[] };
 
@@ -22,7 +22,7 @@ type View =
 function App() {
   const [view, setView] = useState<View>({ name: 'login' });
   // main.tsx applied this theme before the first render.
-  const [theme, setTheme] = useState<Theme>(resolveInitialTheme);
+  const [theme, setTheme] = useState<Theme>(() => document.documentElement.classList.contains('dark') ? 'dark' : 'light');
   const [organizationName, setOrganizationName] = useState<string | null>(null);
   const armToken = view.name === 'online' ? view.armToken : null;
 

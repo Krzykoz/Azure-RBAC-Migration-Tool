@@ -1,5 +1,5 @@
 import { MigrationAnalysis, IdentityType } from '../types';
-import { getPolicyKey } from '../identity/policyKey';
+import { selectedRecommendationIndex } from '../identity/policyKey';
 import {
   describeIdentity,
   displayIdentityType,
@@ -39,8 +39,7 @@ export const exportToCSV = (
   const headers = ['Identity Name', 'Object ID', 'Type', 'Strategy', 'Recommended Role', 'Confidence', 'Missing Permissions', 'Excess Permissions'];
 
   const rows = results.map((r) => {
-    const selectedIdx = selectedRoles[getPolicyKey(r.originalPolicy)] || 0;
-    const rec = r.recommendations[selectedIdx];
+    const rec = r.recommendations[selectedRecommendationIndex(r, selectedRoles)];
     const { displayName } = describeIdentity(r.originalPolicy, resolvedNames, { fallbackName: 'Unknown' });
     const type = displayIdentityType(r.originalPolicy, resolvedNames);
 
@@ -68,8 +67,7 @@ export const exportToJSON = (
   resolvedNames: Record<string, { name: string; type: IdentityType }>
 ): string => {
   const exportData = results.map((r) => {
-    const selectedIdx = selectedRoles[getPolicyKey(r.originalPolicy)] || 0;
-    const rec = r.recommendations[selectedIdx];
+    const rec = r.recommendations[selectedRecommendationIndex(r, selectedRoles)];
     const { displayName, appName } = describeIdentity(r.originalPolicy, resolvedNames, { fallbackName: 'Unknown' });
 
     return {
@@ -81,6 +79,8 @@ export const exportToJSON = (
         applicationName: appName,
       },
       originalPermissions: r.originalPolicy.permissions,
+      planFromScratch: r.planFromScratch,
+      existingCoverage: r.existingCoverage,
       recommendation: {
         strategy: rec.strategy,
         roleName: rec.roleName,
@@ -128,6 +128,7 @@ export const exportToPowerShell = (
 
 # WARNING: Review this script carefully before running!
 # This script will create role assignments for the Key Vault.
+# It never removes existing assignments. Review obsolete roles separately.
 # Safe to re-run: assignments already effective at the vault are skipped.
 # Authenticate with Connect-AzAccount in the target tenant before running.
 
@@ -141,8 +142,11 @@ Set-AzContext -SubscriptionId $subscriptionId -ErrorAction Stop | Out-Null
 # Get-AzRoleAssignment -Scope also returns assignments below the vault (single secrets, keys or
 # certificates), which don't grant vault-wide access. Only the vault and the scopes above it count.
 function Test-AssignedAtVault([string]$ObjectId, [string]$RoleName) {
-  [bool](Get-AzRoleAssignment -ObjectId $ObjectId -RoleDefinitionName $RoleName -Scope $scope -ErrorAction Stop |
+  $matching = @(Get-AzRoleAssignment -ObjectId $ObjectId -RoleDefinitionName $RoleName -Scope $scope -ErrorAction Stop |
     Where-Object { "$scope/".StartsWith("$($_.Scope.TrimEnd('/'))/", [StringComparison]::OrdinalIgnoreCase) })
+  if ($matching | Where-Object { -not $_.Condition }) { return $true }
+  if ($matching.Count) { throw "Review conditional assignment for $ObjectId and $RoleName before continuing." }
+  return $false
 }
 
 Write-Host "Starting RBAC migration for Key Vault: $vaultName" -ForegroundColor Green
@@ -185,22 +189,26 @@ Write-Host ""
       script.push('');
       return;
     }
-    if (r.existingCoverage?.isFullyCovered) {
+    if (!r.planFromScratch && r.existingCoverage?.isFullyCovered) {
       script.push('# SKIPPED: Already fully covered by existing direct-principal RBAC assignments; no additional assignment needed.');
       script.push('');
       return;
     }
 
-    const selectedIdx = selectedRoles[getPolicyKey(r.originalPolicy)] || 0;
-    const rec = r.recommendations[selectedIdx];
+    if (r.existingCoverage?.conditionalRoles?.length) {
+      script.push(`# SKIPPED: Conditional RBAC assignment requires manual review: ${psComment(r.existingCoverage.conditionalRoles.join(', '))}.`);
+      script.push('');
+      return;
+    }
+
+    const rec = r.recommendations[selectedRecommendationIndex(r, selectedRoles)];
     script.push(`# Strategy: ${psComment(rec.strategy)} | Confidence: ${rec.confidence}%`);
 
     if (rec.roleNames && rec.roleNames.length > 0) {
-      const existingRoles = new Set(
-        r.existingCoverage?.roleMatches.map((match) => match.roleName.toLowerCase()) || []
-      );
       rec.roleNames.forEach((roleName) => {
-        if (existingRoles.has(roleName.toLowerCase())) {
+        if (!r.planFromScratch && r.existingCoverage?.roleMatches.some(
+          (match) => match.roleName.toLowerCase() === roleName.toLowerCase()
+        )) {
           script.push(`# SKIPPED: Role "${psComment(roleName)}" is already present in direct-principal RBAC coverage; no duplicate assignment emitted.`);
           return;
         }
@@ -217,8 +225,10 @@ Write-Host ""
         script.push(`    -ErrorAction Stop | Out-Null`);
         script.push(`}`);
       });
-    } else {
+    } else if (rec.missingPermissions.length > 0) {
       script.push(`# No matching role found for this identity`);
+    } else {
+      script.push('# SKIPPED: No permissions requested.');
     }
 
     if (rec.missingPermissions.length > 0) {

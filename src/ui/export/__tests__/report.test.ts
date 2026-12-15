@@ -222,9 +222,10 @@ describe('exportToHtml', () => {
     expect(() => runReport(html)).not.toThrow();
   });
 
-  it('shows existing direct-principal coverage and its limits', () => {
+  it.each([false, true])('distinguishes existing access from planned coverage (from scratch: %s)', (planFromScratch) => {
     const html = report([{
       ...makeAnalysis({}, [makeRec()]),
+      planFromScratch,
       existingCoverage: {
         isFullyCovered: true,
         coveredPermissions: ['Microsoft.KeyVault/vaults/secrets/getSecret/action'],
@@ -236,6 +237,7 @@ describe('exportToHtml', () => {
 
     expect(html).toContain('Already Covered (Direct Principal)');
     expect(html).toContain('Fully Covered by Direct-Principal RBAC Assignments');
+    expect(html).toContain(planFromScratch ? 'proposed roles alone' : 'Coverage combines existing direct assignments');
     expect(html).toContain('Group membership, management-group');
   });
 });

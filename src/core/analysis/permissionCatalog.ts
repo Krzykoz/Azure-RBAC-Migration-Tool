@@ -109,9 +109,10 @@ const expandRequiredActions = (map: PermissionMap, policy: AccessPolicyEntry): S
 };
 
 /** Build a {@link PermissionCatalog} from raw CSV content. Pure: no module state. */
-export const createPermissionCatalog = (csvContent: string): PermissionCatalog => {
+export const createPermissionCatalog = (csvContent: string, additionalActions: string[] = []): PermissionCatalog => {
   const map = parsePermissionMap(csvContent);
   const knownActions = collectKnownActions(map);
+  additionalActions.forEach((action) => knownActions.add(action));
   // Lowercased companion set for case-insensitive membership checks. Azure data
   // actions are mixed-case, so comparisons against lowercased input use this set.
   const knownActionsLower = new Set(Array.from(knownActions, (a) => a.toLowerCase()));
@@ -128,5 +129,7 @@ export const createPermissionCatalog = (csvContent: string): PermissionCatalog =
  * The catalog backed by the bundled mapping CSV. Used by the public facade so
  * callers need no wiring; tests can inject their own catalog instead.
  */
-export const defaultPermissionCatalog: PermissionCatalog =
-  createPermissionCatalog(RBAC_MAPPING_CSV);
+export const defaultPermissionCatalog: PermissionCatalog = createPermissionCatalog(RBAC_MAPPING_CSV, [
+  // RBAC-only operation: count wildcard grants without inventing a legacy verb.
+  'Microsoft.KeyVault/vaults/certificates/release/action',
+]);

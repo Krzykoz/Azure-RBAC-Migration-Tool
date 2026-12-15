@@ -5,7 +5,7 @@ import { PermissionVisualizer } from './PermissionVisualizer';
 import { pickRecommendedIndex } from '../../core/presentation/recommendationPicker';
 
 export const EmptyHint: React.FC<{ text: string }> = ({ text }) => (
-  <div className="p-4 rounded border border-dashed border-neutral-300 dark:border-neutral-700 text-sm text-neutral-500 dark:text-neutral-400 text-center">
+  <div className="p-4 rounded border border-dashed border-neutral-300 dark:border-neutral-700 text-sm text-neutral-700 dark:text-neutral-400 text-center">
     {text}
   </div>
 );
@@ -52,7 +52,7 @@ export const ManualResults: React.FC<{ result: MigrationAnalysis }> = ({ result 
                   </span>
                 )}
               </div>
-              <span className="text-xs text-neutral-500">{rec.strategy}</span>
+              <span className="text-xs text-neutral-700 dark:text-neutral-400">{rec.strategy}</span>
             </div>
 
             <div className="grid grid-cols-1 gap-3 mb-3 sm:grid-cols-3">
@@ -91,14 +91,14 @@ const Metric: React.FC<{ label: string; value: string; tone: 'good' | 'warn' | '
 }) => {
   const toneClass =
     tone === 'good'
-      ? 'text-green-600 dark:text-green-400'
+      ? 'text-green-700 dark:text-green-400'
       : tone === 'warn'
-      ? 'text-amber-600 dark:text-amber-400'
+      ? 'text-amber-800 dark:text-amber-400'
       : 'text-red-600 dark:text-red-400';
   return (
     <div className="p-2 rounded bg-neutral-50 dark:bg-neutral-900/50 border border-neutral-200 dark:border-neutral-700 text-center">
       <div className={`text-lg font-semibold ${toneClass}`}>{value}</div>
-      <div className="text-[10px] font-semibold uppercase tracking-wide text-neutral-500">
+      <div className="text-[10px] font-semibold uppercase tracking-wide text-neutral-700 dark:text-neutral-400">
         {label}
       </div>
     </div>

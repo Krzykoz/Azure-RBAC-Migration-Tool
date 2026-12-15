@@ -63,6 +63,11 @@ describe('ARM required data and pagination', () => {
     await expect(getRoleAssignments('token', 'sub')).rejects.toThrow('expected a value array');
   });
 
+  it('rejects incomplete assignments before they can distort existing coverage', async () => {
+    fetchMock.mockResolvedValue(json({ value: [assignment, { properties: { principalId: 'principal' } }] }));
+    await expect(getRoleAssignments('token', 'sub')).rejects.toThrow(/assignment at index 1/);
+  });
+
   it.each(['https://example.com/next', `${ARM}/subscriptions?api-version=2022-12-01`])(
     'rejects untrusted or repeated pagination links: %s', async (nextLink) => {
       fetchMock.mockResolvedValue(json({ value: [], nextLink }));

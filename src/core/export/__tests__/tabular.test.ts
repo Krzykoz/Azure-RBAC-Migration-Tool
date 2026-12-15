@@ -184,6 +184,31 @@ describe('parseVaultResourceId', () => {
 });
 
 describe('exportToPowerShell', () => {
+  it('exports the full fresh plan and leaves duplicate checks to runtime without removing roles', () => {
+    const result = {
+      ...makeAnalysis({}, makeRec({ roleNames: ['Existing', 'Narrow'] })),
+      planFromScratch: true,
+      existingCoverage: { ...fullyCovered, roleMatches: [{ roleName: 'Existing', covered: [], excess: [] }] },
+    };
+    const ps = exportToPowerShell([result], {}, {}, vaultResourceId);
+    expect(ps).toContain('-RoleDefinitionName "Existing"');
+    expect(ps).toContain('-RoleDefinitionName "Narrow"');
+    expect(ps.match(/if \(Test-AssignedAtVault/g)).toHaveLength(2);
+    expect(ps).not.toContain('Remove-AzRoleAssignment');
+    expect(JSON.parse(exportToJSON([result], {}, {}))[0].planFromScratch).toBe(true);
+  });
+
+  it('keeps conditional roles in JSON for review but never emits an unconditional assignment', () => {
+    const result = {
+      ...makeAnalysis({}, makeRec()),
+      existingCoverage: { ...fullyCovered, isFullyCovered: false, conditionalRoles: ['Reader'] },
+    };
+    const ps = exportToPowerShell([result], {}, {}, vaultResourceId);
+    expect(ps).toContain('Conditional RBAC assignment requires manual review: Reader');
+    expect(ps).not.toContain('New-AzRoleAssignment');
+    expect(JSON.parse(exportToJSON([result], {}, {}))[0].existingCoverage).toEqual(result.existingCoverage);
+  });
+
   it('emits New-AzRoleAssignment blocks under the right category header', () => {
     const ps = exportToPowerShell(
       [makeAnalysis({ objectId: 'u1', type: 'User' }, makeRec())],

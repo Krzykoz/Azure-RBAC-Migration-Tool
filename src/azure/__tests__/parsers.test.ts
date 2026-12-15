@@ -74,6 +74,29 @@ describe('parseKeyVaultResponse — "All" expansion', () => {
 });
 
 describe('parseKeyVaultResponse — boundary validation', () => {
+  it('preserves the authorization model and rejects invalid flags', () => {
+    const input = { ...vault([]), properties: { enableRbacAuthorization: true } };
+    expect(parseKeyVaultResponse(input, {}).enableRbacAuthorization).toBe(true);
+    expect(() => parseKeyVaultResponse({ ...input, properties: { enableRbacAuthorization: 'false' } }, {}))
+      .toThrow('enableRbacAuthorization');
+  });
+
+  it('rejects duplicate policy keys and tenant mismatches without conflating distinct applications', () => {
+    const policy = { tenantId: 'T', objectId: 'Principal', permissions: {} };
+    expect(() => parseKeyVaultResponse(vault([policy, { ...policy, objectId: 'principal' }]), {}))
+      .toThrow(/duplicates/);
+    expect(() => parseKeyVaultResponse(vault([policy, { ...policy, tenantId: 'other' }]), {}))
+      .toThrow(/tenantId/);
+    expect(parseKeyVaultResponse(vault([policy, { ...policy, applicationId: 'app' }]), {}).accessPolicies)
+      .toHaveLength(2);
+  });
+
+  it('normalizes case variants without losing verbs or repeating equivalent permissions', () => {
+    const input = vault([{ objectId: 'USER', tenantId: 't', permissions: { Secrets: ['get'], secrets: ['Get', 'list'] } }]);
+    expect(parseKeyVaultResponse(input, { user: 'Group' }).accessPolicies[0])
+      .toMatchObject({ type: 'Group', permissions: { secrets: ['Get', 'List'] } });
+  });
+
   it.each([
     ['id', 123],
     ['id', ''],

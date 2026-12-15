@@ -152,6 +152,9 @@ export const useAzureData = ({
           getRoleAssignments(armToken, selectedSub.subscriptionId, signal),
         ]);
         signal.throwIfAborted();
+        if (!fetchedRoles.length) {
+          throw new Error('Azure returned no Key Vault data roles. Check access to role definitions before analyzing.');
+        }
         const fetchedVaults = await getKeyVaults(armToken, selectedSub.subscriptionId, fetchedAssignments, signal);
         signal.throwIfAborted();
         setVaults(fetchedVaults);

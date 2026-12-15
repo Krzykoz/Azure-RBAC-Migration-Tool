@@ -7,6 +7,17 @@ import { getPolicyKey } from '../../../core/identity/policyKey';
 import { AccessPolicyEntry, RoleDefinition } from '../../../core/types';
 import { Checkbox } from '../../primitives/Checkbox';
 import { CopyableCommand } from '../../primitives/CopyableCommand';
+import { parseOfflineVaults } from '../../screens/OfflineInputPage';
+
+it('rejects conflicting offline targets and only uses a synthetic scope for untargeted policies', () => {
+  const id = '/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/test';
+  const policy = makePolicy({ secrets: ['Get'] });
+  const vault = { id, name: 'test', location: 'west', properties: { accessPolicies: [policy] } };
+  expect(() => parseOfflineVaults(vault, `${id}2`)).toThrow(/conflicts/);
+  expect(() => parseOfflineVaults({ ...vault, name: 'other' }, '')).toThrow(/does not match/);
+  expect(parseOfflineVaults([policy], '')[0].syntheticScope).toBe(true);
+  expect(parseOfflineVaults(policy, id)[0]).toMatchObject({ name: 'test', id, syntheticScope: false });
+});
 
 function renderAnalysis(policy: AccessPolicyEntry, roles: RoleDefinition[]) {
   function Harness() {

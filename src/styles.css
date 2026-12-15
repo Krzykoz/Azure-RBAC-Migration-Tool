@@ -74,6 +74,22 @@
   animation: icon-pop 0.2s ease-out both;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .fade-in-up,
+  .icon-pop,
+  .animate-spin {
+    animation: none;
+  }
+}
+
+@supports not (top: anchor(bottom)) {
+  #export-menu {
+    inset: 0;
+    margin: auto;
+    max-height: 90svh;
+  }
+}
+
 /* Thin neutral scrollbars for scrolling panels. */
 .overflow-x-auto,
 .overflow-y-auto,

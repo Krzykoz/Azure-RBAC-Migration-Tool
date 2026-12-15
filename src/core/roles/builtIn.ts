@@ -1,5 +1,5 @@
 import { RoleDefinition } from '../types';
-import { normalizeRoleDefinitions } from './normalization';
+import { requireRoleDefinitions } from './normalization';
 import builtInRolesRaw from '../../assets/builtInKeyVaultRoles.json';
 
 /**
@@ -12,4 +12,4 @@ import builtInRolesRaw from '../../assets/builtInKeyVaultRoles.json';
  * Azure changes its built-in roles.
  */
 export const getBuiltInKeyVaultRoles = (): RoleDefinition[] =>
-  normalizeRoleDefinitions(builtInRolesRaw);
+  requireRoleDefinitions(builtInRolesRaw);

@@ -1,5 +1,6 @@
 import { Subscription, KeyVault, IdentityType } from '../core/types';
 import { KEY_VAULT_ALL_PERMISSIONS, LEGACY_KEY_VAULT_PERMISSIONS } from '../core/permissions/legacy';
+import { getPolicyKey } from '../core/identity/policyKey';
 
 /**
  * Pure parsers from raw ARM/Graph response shapes into the app's domain types.
@@ -8,6 +9,8 @@ import { KEY_VAULT_ALL_PERMISSIONS, LEGACY_KEY_VAULT_PERMISSIONS } from '../core
 
 interface KeyVaultProperties {
   sku?: { name: string };
+  enableRbacAuthorization?: boolean | null;
+  tenantId?: string;
   accessPolicies?: Array<{
     tenantId: string;
     objectId: string;
@@ -47,6 +50,13 @@ export const parseKeyVaultResponse = (
   const name = requireString(vaultData.name, 'Key Vault name');
   const location = requireString(vaultData.location, `Key Vault "${name}" location`);
   const properties = requireObject(vaultData.properties, `Key Vault "${name}" properties`);
+  const rbac = properties.enableRbacAuthorization;
+  if (rbac != null && typeof rbac !== 'boolean') {
+    throw new Error(`Key Vault "${name}" enableRbacAuthorization must be a boolean.`);
+  }
+  let vaultTenant = properties.tenantId == null ? undefined
+    : requireString(properties.tenantId, `Key Vault "${name}" tenantId`).toLowerCase();
+  const policyKeys = new Set<string>();
   const sku = properties.sku === undefined
     ? 'Unknown'
     : requireString(requireObject(properties.sku, 'Key Vault sku').name, 'Key Vault sku.name');
@@ -60,14 +70,22 @@ export const parseKeyVaultResponse = (
     name,
     location,
     sku,
+    enableRbacAuthorization: rbac === true,
     accessPolicies: policies.map((policy: unknown, index) => {
       const field = `Key Vault "${name}" accessPolicies[${index}]`;
       const ap = requireObject(policy, field);
-      const tenantId = requireString(ap.tenantId, `${field}.tenantId`);
-      const objectId = requireString(ap.objectId, `${field}.objectId`);
+      const tenantId = requireString(ap.tenantId, `${field}.tenantId`).trim();
+      vaultTenant ??= tenantId.toLowerCase();
+      if (tenantId.toLowerCase() !== vaultTenant) {
+        throw new Error(`${field}.tenantId does not match the vault tenant.`);
+      }
+      const objectId = requireString(ap.objectId, `${field}.objectId`).trim();
       const applicationId = ap.applicationId == null
         ? undefined
-        : requireString(ap.applicationId, `${field}.applicationId`);
+        : requireString(ap.applicationId, `${field}.applicationId`).trim();
+      const key = getPolicyKey({ objectId, applicationId }).toLowerCase();
+      if (policyKeys.has(key)) throw new Error(`${field} duplicates an earlier objectId/applicationId pair.`);
+      policyKeys.add(key);
       const displayName = ap.displayName == null
         ? undefined
         : requireString(ap.displayName, `${field}.displayName`);
@@ -78,8 +96,8 @@ export const parseKeyVaultResponse = (
         type = 'Application';
       }
       // 2. Infer from Role Assignment Cache (high hit rate for users/groups)
-      else if (Object.hasOwn(principalTypeCache, objectId)) {
-        type = principalTypeCache[objectId];
+      else if (Object.hasOwn(principalTypeCache, objectId.toLowerCase())) {
+        type = principalTypeCache[objectId.toLowerCase()];
       }
 
       // Note: ap.displayName might not exist in standard ARM response,
@@ -88,7 +106,6 @@ export const parseKeyVaultResponse = (
       const rawPermissions = requireObject(ap.permissions, `${field}.permissions`);
       const expandedPermissions: Record<string, string[]> = {};
 
-      // Expand "all" to full list (minus Purge) here at the parsing level
       Object.entries(rawPermissions).forEach(([category, perms]) => {
         const normalizedCategory = category.toLowerCase();
         if (!Object.hasOwn(LEGACY_KEY_VAULT_PERMISSIONS, normalizedCategory)) {
@@ -99,29 +116,17 @@ export const parseKeyVaultResponse = (
           throw new Error(`${field}.permissions.${category} must be an array of nonempty strings.`);
         }
 
-        // Helper to find standard casing if possible
-        const canonicalPerms = LEGACY_KEY_VAULT_PERMISSIONS[normalizedCategory] || [];
-        const getNiceCasing = (p: string) => {
-          if (p.toLowerCase() === 'all') return 'All';
-          // Prefer the canonical casing from the legacy catalog so multi-word
-          // permissions (e.g. "ManageContacts") aren't flattened to "Managecontacts".
-          const match = canonicalPerms.find((c) => c.toLowerCase() === p.toLowerCase());
-          if (match) return match;
-          return p.charAt(0).toUpperCase() + p.slice(1);
-        };
-
-        if (perms.some((p) => p.toLowerCase() === 'all')) {
-          const standardPerms = KEY_VAULT_ALL_PERMISSIONS[normalizedCategory] || [];
-
-          // Get other permissions (like 'purge'), and try to normalize their casing
-          const otherPerms = perms
-            .filter((p) => p.toLowerCase() !== 'all')
-            .map((p) => getNiceCasing(p));
-
-          expandedPermissions[category] = Array.from(new Set([...standardPerms, ...otherPerms]));
-        } else {
-          expandedPermissions[category] = perms;
+        const verbs = new Set(expandedPermissions[normalizedCategory]);
+        const canonical = LEGACY_KEY_VAULT_PERMISSIONS[normalizedCategory];
+        for (const perm of perms) {
+          const lower = perm.toLowerCase();
+          if (lower === 'all' || lower === '*') {
+            KEY_VAULT_ALL_PERMISSIONS[normalizedCategory].forEach((verb) => verbs.add(verb));
+          } else {
+            verbs.add(canonical.find((verb) => verb.toLowerCase() === lower) ?? perm);
+          }
         }
+        expandedPermissions[normalizedCategory] = [...verbs];
       });
 
       return {
@@ -180,7 +185,8 @@ export const parsePrincipalTypes = (data: RoleAssignmentResponse): Record<string
       const pid = assignment.properties.principalId;
       const pType = assignment.properties.principalType; // 'User', 'Group', 'ServicePrincipal'
       if (pid && pType) {
-        cache[pid] = pType as IdentityType;
+        cache[pid.toLowerCase()] = pType === 'User' || pType === 'Group' || pType === 'ServicePrincipal'
+          ? pType : 'Unknown';
       }
     });
   }
@@ -216,7 +222,7 @@ export const parseGraphResponse = (data: GraphResponse): Record<string, { name: 
     else if (odataType === '#microsoft.graph.application') type = 'Application';
 
     if (name) {
-      map[item.id] = { name, type };
+      map[item.id.toLowerCase()] = { name, type };
     }
   });
   return map;

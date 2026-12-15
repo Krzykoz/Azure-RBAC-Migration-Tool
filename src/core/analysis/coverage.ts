@@ -1,6 +1,18 @@
 import { RoleDefinition } from '../types';
 import { actionMatches } from './actionMatching';
-import { PermissionCatalog } from './permissionCatalog';
+import { defaultPermissionCatalog, PermissionCatalog } from './permissionCatalog';
+
+export const isKeyVaultDataRole = (role: RoleDefinition): boolean =>
+  role.properties.permissions.some((permission) =>
+    permission.dataActions.some((action) => {
+      if (action.toLowerCase().startsWith('microsoft.keyvault/')) return true;
+      if (!action.includes('*')) return false;
+      for (const known of defaultPermissionCatalog.knownActions) {
+        if (actionMatches(action, known)) return true;
+      }
+      return false;
+    })
+  );
 
 export interface RoleCoverage {
   covered: Set<string>;
@@ -13,7 +25,7 @@ const grants = (role: RoleDefinition, action: string): boolean =>
     !permission.notDataActions.some((pattern) => actionMatches(pattern, action))
   );
 
-// ponytail: cached per role object, since role definitions are never mutated after parsing.
+// Cached per role object, since role definitions are never mutated after parsing.
 const grantedCache = new WeakMap<RoleDefinition, { catalog: PermissionCatalog; granted: Map<string, string> }>();
 
 /**

@@ -37,6 +37,9 @@ export interface KeyVault {
   id: string;
   name: string;
   location: string;
+  enableRbacAuthorization?: boolean;
+  /** Policy-only input without a target has no scope to check. */
+  syntheticScope?: boolean;
   /** 'Standard' | 'Premium' | unknown */
   sku: string;
   accessPolicies: AccessPolicyEntry[];
@@ -75,6 +78,7 @@ export interface RoleAssignment {
     /** 'User' | 'Group' | 'ServicePrincipal' */
     principalType: string;
     scope: string;
+    condition?: string | null;
   };
 }
 
@@ -105,6 +109,8 @@ export interface SuggestedRole {
 
 export interface ExistingCoverageResult {
   isFullyCovered: boolean;
+  /** Relevant assignments whose conditions the engine cannot evaluate. */
+  conditionalRoles?: string[];
   coveredPermissions: string[];
   missingPermissions: string[];
   /** Permissions already granted via RBAC that weren't in the policy. */
@@ -116,5 +122,7 @@ export interface MigrationAnalysis {
   originalPolicy: AccessPolicyEntry;
   /** Ordered per-strategy recommendations (deduplicated where strategies agree). */
   recommendations: SuggestedRole[];
+  /** Existing assignments are shown for comparison only. */
+  planFromScratch?: boolean;
   existingCoverage?: ExistingCoverageResult;
 }

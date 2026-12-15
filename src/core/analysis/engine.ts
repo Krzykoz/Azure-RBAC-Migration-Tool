@@ -1,5 +1,6 @@
 import {
   AccessPolicyEntry,
+  KeyVault,
   MigrationAnalysis,
   RoleDefinition,
   SuggestedRole,
@@ -28,11 +29,13 @@ const mergeDuplicateStrategies = (strategies: SuggestedRole[]): SuggestedRole[] 
 
   const uniqueStrategies: SuggestedRole[] = [];
   groupsBySignature.forEach((group) => {
-    if (group.length > 1 && group[0].roleNames.length > 0) {
+    if (group.length > 1) {
       uniqueStrategies.push({
         ...group[0],
         strategy: group.map((s) => s.strategy).join(' / '),
-        reasoning: 'Multiple strategies produced identical role assignments for this policy.',
+        reasoning: group[0].roleNames.length
+          ? 'Multiple strategies produced identical role assignments for this policy.'
+          : 'No additional roles met the criteria for these strategies.',
       });
     } else {
       uniqueStrategies.push(group[0]);
@@ -62,51 +65,40 @@ export const analyzePolicies = (
   });
 };
 
-/**
- * Determine how much of a policy's required access is already satisfied by the
- * principal's existing RBAC role assignments, honoring scope inheritance.
- */
-export const analyzeExistingCoverage = (
-  policy: AccessPolicyEntry,
+const appliesAt = (scope: string, target: string): boolean => {
+  if (scope === '/') return true;
+  const parent = scope.toLowerCase().replace(/\/+$/, '');
+  return !!parent && `${target.toLowerCase()}/`.startsWith(`${parent}/`);
+};
+
+const coverageForPrincipal = (
+  requiredActions: Set<string>,
   assignments: RoleAssignment[],
-  availableRoles: RoleDefinition[],
-  scopeFilter: string | undefined,
-  catalog: PermissionCatalog = defaultPermissionCatalog
+  rolesById: Map<string, RoleDefinition>,
+  catalog: PermissionCatalog
 ): ExistingCoverageResult => {
-  const requiredActions = catalog.getRequiredActions(policy);
-
-  const userAssignments = assignments.filter((a) => {
-    if (a.properties.principalId.toLowerCase() !== policy.objectId.toLowerCase()) return false;
-    if (!scopeFilter) return true;
-
-    const scope = (a.properties.scope || '').toLowerCase();
-    const target = scopeFilter.toLowerCase();
-    if (!scope) return false;
-
-    // RBAC inherits downward: an assignment applies to the vault if scoped to the
-    // vault itself OR to any ancestor (root / subscription / resource group).
-    // Assignments scoped to a child resource (a single secret/key) do NOT count.
-    if (scope === target) return true;
-    if (scope === '/') return true;
-    return target.startsWith(scope + '/');
-  });
-
   const covered = new Set<string>();
-  const excess = new Set<string>();
+  const excess = new Map<string, string>();
   const roleMatches: ExistingCoverageResult['roleMatches'] = [];
   const processedRoles = new Set<string>();
+  const conditionalRoles = new Set<string>();
 
-  userAssignments.forEach((assignment) => {
-    // roleDefinitionId is a full path (".../roleDefinitions/GUID") or a bare GUID.
-    const roleDefId = assignment.properties.roleDefinitionId.split('/').pop();
-    const roleDef = availableRoles.find((r) => r.name.toLowerCase() === roleDefId?.toLowerCase());
-    if (!roleDef || processedRoles.has(roleDef.name.toLowerCase())) return;
+  assignments.forEach(({ properties }) => {
+    const roleDefId = properties.roleDefinitionId.split('/').pop()?.toLowerCase();
+    if (!roleDefId || processedRoles.has(roleDefId)) return;
+    const roleDef = rolesById.get(roleDefId);
+    if (!roleDef) return;
 
-    processedRoles.add(roleDef.name.toLowerCase());
     const { covered: c, excess: e } = calculateCoverage(requiredActions, roleDef, catalog);
+    if (properties.condition) {
+      if (c.size > 0) conditionalRoles.add(roleDef.properties.roleName);
+      return;
+    }
+    processedRoles.add(roleDefId);
+    conditionalRoles.delete(roleDef.properties.roleName);
 
     c.forEach((perm) => covered.add(perm));
-    e.forEach((perm) => excess.add(perm));
+    e.forEach((perm) => excess.set(perm.toLowerCase(), perm));
 
     if (c.size > 0) {
       roleMatches.push({
@@ -120,10 +112,73 @@ export const analyzeExistingCoverage = (
   const missing = Array.from(requiredActions).filter((p) => !covered.has(p));
 
   return {
-    isFullyCovered: missing.length === 0,
+    isFullyCovered: requiredActions.size > 0 && missing.length === 0,
+    ...(conditionalRoles.size && { conditionalRoles: [...conditionalRoles] }),
     coveredPermissions: Array.from(covered),
     missingPermissions: missing,
-    excessPermissions: Array.from(excess),
+    excessPermissions: Array.from(excess.values()),
     roleMatches,
   };
+};
+
+const indexRoles = (roles: RoleDefinition[]) => new Map(roles.map((role) => [role.name.toLowerCase(), role]));
+
+export const analyzeExistingCoverage = (
+  policy: AccessPolicyEntry,
+  assignments: RoleAssignment[],
+  availableRoles: RoleDefinition[],
+  scopeFilter: string | undefined,
+  catalog: PermissionCatalog = defaultPermissionCatalog
+): ExistingCoverageResult => coverageForPrincipal(
+  catalog.getRequiredActions(policy),
+  assignments.filter(({ properties }) =>
+    properties.principalId.toLowerCase() === policy.objectId.toLowerCase() &&
+    (!scopeFilter || appliesAt(properties.scope, scopeFilter))),
+  indexRoles(availableRoles),
+  catalog
+);
+
+/** Calculate current coverage independently of the plan so both modes can show it. */
+export const analyzeVault = (
+  vault: KeyVault,
+  roles: RoleDefinition[],
+  assignments: RoleAssignment[] | undefined,
+  includeCustomRoles: boolean,
+  planFromScratch = false
+): MigrationAnalysis[] => {
+  if (vault.enableRbacAuthorization) {
+    throw new Error('This vault already uses Azure RBAC. Its legacy access policies are inactive.');
+  }
+  const catalog = defaultPermissionCatalog;
+  const rolesById = indexRoles(roles);
+  const byPrincipal = new Map<string, RoleAssignment[]>();
+  for (const assignment of assignments ?? []) {
+    if (!appliesAt(assignment.properties.scope, vault.id)) continue;
+    const key = assignment.properties.principalId.toLowerCase();
+    const group = byPrincipal.get(key);
+    if (group) group.push(assignment);
+    else byPrincipal.set(key, [assignment]);
+  }
+  const candidates = roles.filter(({ properties }) => {
+    if (!includeCustomRoles && properties.type !== 'BuiltInRole') return false;
+    if (vault.syntheticScope || !properties.assignableScopes.length) return true;
+    return properties.assignableScopes.some((scope) => appliesAt(scope, vault.id) ||
+      // ARM returned these roles at the subscription; pasted data cannot establish MG ancestry.
+      (assignments !== undefined && /^\/providers\/Microsoft\.Management\/managementGroups\/[^/]+$/i.test(scope)));
+  });
+  return vault.accessPolicies.map((originalPolicy) => {
+    const required = catalog.getRequiredActions(originalPolicy);
+    const existingCoverage = assignments && coverageForPrincipal(
+      required, byPrincipal.get(originalPolicy.objectId.toLowerCase()) ?? [], rolesById, catalog
+    );
+    const recommendations = recommendRoles(
+      required, candidates, ANALYSIS_STRATEGIES, catalog, planFromScratch ? undefined : existingCoverage
+    );
+    return {
+      originalPolicy,
+      existingCoverage,
+      planFromScratch: planFromScratch || !assignments,
+      recommendations: mergeDuplicateStrategies(recommendations),
+    };
+  });
 };

@@ -81,13 +81,13 @@ export const ManualModePage: React.FC<ManualModePageProps> = ({ onBack }) => {
             className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-full transition-colors"
             aria-label="Back"
           >
-            <ArrowLeftIcon className="w-5 h-5 text-neutral-600 dark:text-neutral-400" />
+            <ArrowLeftIcon className="w-5 h-5 text-neutral-700 dark:text-neutral-400" />
           </button>
           <div>
             <h2 className="text-2xl font-semibold text-neutral-900 dark:text-white">
               Manual Mode
             </h2>
-            <p className="text-neutral-600 dark:text-neutral-400 text-sm">
+            <p className="text-neutral-700 dark:text-neutral-400 text-sm">
               Hand-pick the permissions you need — role suggestions update live. Works
               fully offline using bundled built-in roles.
             </p>
@@ -127,7 +127,7 @@ export const ManualModePage: React.FC<ManualModePageProps> = ({ onBack }) => {
           <h3 className="text-lg font-semibold text-neutral-900 dark:text-white mb-1 flex items-center gap-2">
             <ShieldCheckIcon className="w-5 h-5 text-brand-600" /> Suggested Roles
           </h3>
-          <p className="text-xs text-neutral-500 dark:text-neutral-400 mb-4">
+          <p className="text-xs text-neutral-700 dark:text-neutral-400 mb-4">
             Updates live as you change your selection. "Coverage" is how much of your
             selection a suggestion satisfies — always review{' '}
             <span className="font-semibold">excess</span>, since a high-coverage role may

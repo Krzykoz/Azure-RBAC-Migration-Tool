@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { analyzePolicies, analyzeExistingCoverage } from '../engine';
+import { analyzePolicies, analyzeExistingCoverage, analyzeVault } from '../engine';
 import { runWeightedAnalysis } from '../strategies';
 import { ANALYSIS_STRATEGIES } from '../../constants';
 import { SuggestedRole } from '../../types';
@@ -9,6 +9,93 @@ const byRoleNames = (recs: SuggestedRole[], roleNames: string[]) =>
   recs.find((r) => [...r.roleNames].sort().join(',') === [...roleNames].sort().join(','));
 
 const strategyConfig = (name: string) => ANALYSIS_STRATEGIES.find((s) => s.name === name)!;
+
+describe('vault migration planning', () => {
+  const id = '/subscriptions/sub/resourceGroups/team/providers/Microsoft.KeyVault/vaults/vault';
+  const policy = makePolicy({ secrets: ['Get', 'Delete'] });
+  const vault = { id, name: 'vault', location: 'west', sku: 'Standard', accessPolicies: [policy] };
+  const reader = makeRole('Reader', [ACTIONS.SECRET_GET, ACTIONS.SECRET_LIST], { type: 'CustomRole' });
+  const assigned = makeAssignment(policy.objectId.toUpperCase(), reader.name, '/subscriptions/SUB/');
+  const deleter = makeRole('Delete', [ACTIONS.SECRET_DELETE, ACTIONS.SECRET_LIST]);
+
+  it('can replace an overbroad recommendation even when existing access covers everything', () => {
+    const admin = makeRole('Admin', [ACTIONS.VAULT_WILDCARD]);
+    const exact = makeRole('Exact', [ACTIONS.SECRET_GET, ACTIONS.SECRET_DELETE]);
+    const assignments = [makeAssignment(policy.objectId, admin.name, id)];
+    const [incremental] = analyzeVault(vault, [admin, exact], assignments, true);
+    const [fresh] = analyzeVault(vault, [admin, exact], assignments, true, true);
+    expect(incremental.recommendations[0].roleNames).toEqual([]);
+    expect(fresh.existingCoverage).toEqual(incremental.existingCoverage);
+    expect(fresh.recommendations[0]).toMatchObject({ roleNames: ['Exact'], confidence: 100, excessPermissions: [] });
+  });
+
+  it('scores the whole policy without crediting existing grants in a fresh plan', () => {
+    const [fresh] = analyzeVault(vault, [reader, deleter], [assigned], false, true);
+    expect(fresh.recommendations[0]).toMatchObject({
+      confidence: 50, roleNames: ['Delete'], missingPermissions: [ACTIONS.SECRET_GET], excessPermissions: [ACTIONS.SECRET_LIST],
+    });
+  });
+
+  it('optimizes only the gap while counting existing custom grants even with the toggle off', () => {
+    const broad = makeRole('Broad', [ACTIONS.SECRET_GET, ACTIONS.SECRET_DELETE, ACTIONS.SECRET_PURGE]);
+    const [result] = analyzeVault(vault, [reader, broad, deleter], [assigned], false);
+    expect(result.existingCoverage?.excessPermissions).toEqual([ACTIONS.SECRET_LIST]);
+    expect(result.recommendations).toHaveLength(1);
+    expect(result.recommendations[0]).toMatchObject({
+      roleNames: ['Delete'], confidence: 100, excessPermissions: [], missingPermissions: [],
+      coveredPermissions: [ACTIONS.SECRET_GET, ACTIONS.SECRET_DELETE],
+      roleBreakdown: [{ covered: [ACTIONS.SECRET_DELETE], excess: [] }],
+    });
+  });
+
+  it('retains partial coverage when no role fills the gap, and requests nothing for full coverage', () => {
+    const [partial] = analyzeVault(vault, [reader], [assigned], true);
+    expect(partial.recommendations[0]).toMatchObject({
+      confidence: 50, roleNames: [], missingPermissions: [ACTIONS.SECRET_DELETE],
+    });
+    const [full] = analyzeVault(vault, [reader, deleter], [
+      assigned, makeAssignment(policy.objectId, deleter.name, id),
+    ], true);
+    expect(full.recommendations).toMatchObject([{ confidence: 100, roleNames: [], missingPermissions: [] }]);
+    expect(full.existingCoverage?.isFullyCovered).toBe(true);
+  });
+
+  it('does not treat conditions as grants or let them mask unconditional duplicates', () => {
+    const conditional = makeAssignment(policy.objectId, reader.name, id);
+    conditional.properties.condition = 'condition';
+    const [result] = analyzeVault(vault, [reader], [conditional], true);
+    expect(result.existingCoverage).toMatchObject({ coveredPermissions: [], conditionalRoles: ['Reader'] });
+    for (const assignments of [[assigned, conditional], [conditional, assigned]]) {
+      const coverage = analyzeExistingCoverage(policy, assignments, [reader], id);
+      expect(coverage.conditionalRoles).toBeUndefined();
+      expect(coverage.coveredPermissions).toEqual([ACTIONS.SECRET_GET]);
+    }
+  });
+
+  it('respects scope boundaries and distinguishes offline plans from assessed assignments', () => {
+    const other = makeRole('Other', [ACTIONS.SECRET_GET, ACTIONS.SECRET_DELETE]);
+    other.properties.assignableScopes = ['/subscriptions/sub/resourceGroups/tea', `${id}/secrets/child`];
+    const [result] = analyzeVault(vault, [other], undefined, true);
+    expect(result.recommendations[0].roleNames).toEqual([]);
+    expect(result.existingCoverage).toBeUndefined();
+    other.properties.assignableScopes.push('/subscriptions/sub/resourceGroups/TEAM/');
+    expect(analyzeVault(vault, [other], undefined, true)[0].recommendations[0].roleNames).toEqual(['Other']);
+  });
+
+  it('refuses inactive policies and distinguishes an empty policy from existing access', () => {
+    expect(() => analyzeVault({ ...vault, enableRbacAuthorization: true }, [reader], [], true)).toThrow(/inactive/);
+    const [empty] = analyzeVault({ ...vault, accessPolicies: [makePolicy({})] }, [reader], [], true);
+    expect(empty.existingCoverage?.isFullyCovered).toBe(false);
+    expect(empty.recommendations[0]).toMatchObject({ confidence: 100, roleNames: [], missingPermissions: [] });
+  });
+
+  it('counts certificate release as excess for wildcard roles but never expands it from legacy All', () => {
+    const [result] = analyzePolicies([makePolicy({ certificates: ['All'] })], [
+      makeRole('Officer', ['Microsoft.KeyVault/vaults/certificates/*']),
+    ]);
+    expect(result.recommendations[0].excessPermissions).toContain('Microsoft.KeyVault/vaults/certificates/release/action');
+  });
+});
 
 describe('analyzePolicies — legacy verb → RBAC expansion', () => {
   it('maps a single legacy verb to its RBAC data action and reports full coverage', () => {

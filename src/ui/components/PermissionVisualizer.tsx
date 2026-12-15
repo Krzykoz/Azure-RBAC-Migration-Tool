@@ -43,7 +43,7 @@ const BadgeList: React.FC<{ permissions: string[]; kind: PermissionKind }> = ({ 
       {ordered.slice(0, PERMISSION_VISIBLE_LIMIT).map((p) => <Badge key={p} permission={p} kind={kind} />)}
       {overflow.length > 0 && (
         <details className="group/more w-full">
-          <summary className={`w-fit text-[10px] italic text-neutral-500 hover:underline dark:text-neutral-400 ${SUMMARY_RESET}`}>
+          <summary className={`w-fit text-xs text-neutral-700 dark:text-neutral-400 hover:underline ${SUMMARY_RESET}`}>
             <span className="group-open/more:hidden">+{overflow.length} more...</span>
             <span className="hidden group-open/more:inline">Show less</span>
           </summary>
@@ -74,7 +74,7 @@ export const PermissionVisualizer: React.FC<PermissionVisualizerProps> = ({ brea
 
     {breakdown.map((role, idx) => (
       <div key={`${idx}-${role.roleName}`} className="flex flex-col gap-1 pl-3 border-l-2 border-neutral-200 dark:border-neutral-700">
-        <div className="text-xs font-bold text-neutral-800 dark:text-neutral-200">{role.roleName}</div>
+        <div className="break-words text-xs font-bold text-neutral-800 dark:text-neutral-200">{role.roleName}</div>
         <BadgeList permissions={role.covered} kind="covered" />
         <BadgeList permissions={role.excess} kind="excess" />
       </div>

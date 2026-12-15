@@ -238,6 +238,21 @@ describe('useAzureData request ownership', () => {
 });
 
 describe('useManualRoles request ownership', () => {
+  it('aborts a live request when returning to offline analysis', async () => {
+    const validation = deferred<void>();
+    vi.mocked(validateToken).mockReturnValueOnce(validation.promise);
+    const render = () => hooks.render(useManualRoles);
+    render().setRoleSource('token');
+    render().setToken('token');
+    const pending = render().loadSubscriptions();
+    render().setRoleSource('builtin');
+    expect(render()).toMatchObject({ token: '', loadingSubs: false, subscriptions: [] });
+    expect(vi.mocked(validateToken).mock.calls[0][1]?.aborted).toBe(true);
+    validation.resolve(undefined);
+    await pending;
+    expect(getSubscriptions).not.toHaveBeenCalled();
+  });
+
   it('stops stale token validation before requesting subscriptions and clears loading', async () => {
     const validation = deferred<void>();
     vi.mocked(validateToken).mockReturnValueOnce(validation.promise);

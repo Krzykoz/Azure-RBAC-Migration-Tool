@@ -60,7 +60,7 @@ export const RoleSourceSelector: React.FC<RoleSourceSelectorProps> = ({
         <h3 className="text-sm font-bold text-neutral-800 dark:text-neutral-200">
           Role source
         </h3>
-        <span className="text-xs text-neutral-400">{sourceStatus}</span>
+        <span className="text-xs text-neutral-700 dark:text-neutral-400">{sourceStatus}</span>
       </div>
 
       <div className="flex w-full flex-wrap gap-1 p-1 rounded-lg bg-neutral-100 dark:bg-neutral-900/60 border border-neutral-200 dark:border-neutral-700 sm:inline-flex sm:w-auto">
@@ -73,7 +73,7 @@ export const RoleSourceSelector: React.FC<RoleSourceSelectorProps> = ({
             className={`min-w-0 flex-1 px-3 py-1.5 rounded-md text-xs font-medium transition-colors sm:flex-none sm:whitespace-nowrap ${
               roleSource === value
                 ? 'bg-white dark:bg-neutral-700 text-brand-600 dark:text-white shadow-sm'
-                : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200'
+                : 'text-neutral-700 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200'
             }`}
           >
             {label}
@@ -91,7 +91,7 @@ export const RoleSourceSelector: React.FC<RoleSourceSelectorProps> = ({
             className="w-full h-32 p-3 font-mono text-xs rounded-sm bg-neutral-50 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 focus:border-brand-600 focus:ring-1 focus:ring-brand-600 outline-none resize-y"
           />
           {pasteError && (
-            <p className="text-xs text-red-600 font-medium mt-1">{pasteError}</p>
+            <p role="alert" className="text-xs text-red-700 dark:text-red-300 font-medium mt-1">{pasteError}</p>
           )}
         </div>
       )}
@@ -111,7 +111,7 @@ export const RoleSourceSelector: React.FC<RoleSourceSelectorProps> = ({
             <button
               onClick={onLoadSubscriptions}
               disabled={loadingSubs}
-              className="px-3 py-1.5 rounded text-xs font-medium bg-neutral-600 hover:bg-neutral-700 text-white flex items-center gap-2 disabled:opacity-50"
+              className="px-3 py-1.5 rounded text-xs font-medium bg-neutral-700 hover:bg-neutral-800 text-white flex items-center gap-2 disabled:opacity-50"
             >
               {loadingSubs && <LoaderIcon className="animate-spin w-3.5 h-3.5" />}
               Load subscriptions
@@ -122,7 +122,7 @@ export const RoleSourceSelector: React.FC<RoleSourceSelectorProps> = ({
                   aria-label="Subscription"
                   value={selectedSubId}
                   onChange={(e) => onSelectSubscription(e.target.value)}
-                  className="flex-1 min-w-[140px] text-xs p-2 rounded bg-neutral-50 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 outline-none"
+                  className="flex-1 min-w-[140px] max-w-full text-xs p-2 rounded bg-neutral-50 dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700"
                 >
                   {subscriptions.map((s) => (
                     <option key={s.subscriptionId} value={s.subscriptionId}>
@@ -144,7 +144,7 @@ export const RoleSourceSelector: React.FC<RoleSourceSelectorProps> = ({
             )}
           </div>
           {tokenError && (
-            <p className="text-xs text-red-600 font-medium">{tokenError}</p>
+            <p role="alert" className="text-xs text-red-700 dark:text-red-300 font-medium">{tokenError}</p>
           )}
         </div>
       )}

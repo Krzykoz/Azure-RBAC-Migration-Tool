@@ -88,6 +88,17 @@ describe('normalizeRoleDefinitions — ARM vs flat CLI shapes', () => {
 });
 
 describe('parseRolesJson', () => {
+  it('rejects the whole import when an exclusion is malformed', () => {
+    const valid = { roleName: 'Reader', permissions: [{ dataActions: ['read'] }] };
+    const invalid = { roleName: 'Other', permissions: [{ dataActions: ['*'], notDataActions: 'read' }] };
+    expect(() => parseRolesJson(JSON.stringify([valid, invalid]))).toThrow(/index 1/);
+  });
+
+  it('rejects ambiguous names before strategies or PowerShell can conflate roles', () => {
+    const role = { roleName: 'Reader', permissions: [{ dataActions: ['read'] }] };
+    expect(() => parseRolesJson(JSON.stringify([role, { ...role, roleName: 'READER' }]))).toThrow(/Duplicate role/);
+  });
+
   it('parses a valid JSON string', () => {
     const json = JSON.stringify([
       { roleName: 'R', permissions: [{ dataActions: ['x'] }] },

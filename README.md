@@ -28,8 +28,8 @@ A browser‑only tool that helps you migrate Azure Key Vault access policies to 
 git clone git@github.com:Krzykoz/Azure-RBAC-Migration-Tool.git
 cd Azure-RBAC-Migration-Tool
 
-# Install dependencies
-npm install
+# Install dependencies from the lockfile
+npm ci
 
 # Run development server
 npm run dev
@@ -59,19 +59,35 @@ The production bundle is emitted to the `dist` folder, which is already ignored 
    ```
 2. Open the app, paste the Management token (and optionally the Graph token), and click **Connect**.
 3. Select a subscription and a Key Vault, then click **Run Analysis**.
-4. Review the recommended role combinations. Switch between the three strategies using the buttons.
-5. Export the results via the **Export** button in the workspace header. Choose
+4. By default, online analysis recommends only **additional** roles for gaps.
+   Check **Plan from scratch** to optimize the full policy instead, even if an
+   existing role already covers it. Current assignments remain visible for
+   comparison but do not affect scores. Offline analysis always starts from scratch.
+   Changing either planning option clears the results; click **Run Analysis** again.
+5. Check the selection count before using **Export**. Unknown identities are not
+   selected by default. After you edit the selection, later name lookups do not change it. Choose
    **HTML** to produce a single shareable file that mirrors the analysis view –
    identities, object IDs, App IDs, suggested roles per strategy, confidence, and
    covered/missing/excess permissions – with a built‑in light/dark toggle.
 
 ### Migration safeguards
 
+- Vaults marked `enableRbacAuthorization: true` already use RBAC. Azure ignores their
+  legacy policies, so the app does not generate a migration plan for them.
+- Default online analysis counts direct, unconditional assignments at the vault or its
+  ancestors before recommending additional roles. Coverage includes those grants;
+  excess counts **new** Key Vault data actions only. Existing custom roles still
+  count when custom recommendations are disabled. JSON includes `existingCoverage`.
+- Conditional grants are not assumed to apply. A relevant conditional assignment
+  requires manual review; the generated script skips that identity. If the script
+  encounters only conditional assignments for a proposed role at runtime, it stops.
 - Compound identities (`objectId` plus `applicationId`) need manual review: an RBAC
   assignment cannot preserve the application restriction. PowerShell export skips
   them, while reports retain their details and a warning.
-- PowerShell export also skips identities already covered by the direct-principal
-  assignments that were loaded. It selects the target subscription and stops on
+- By default PowerShell export also skips identities already covered by loaded
+  direct assignments. **Plan from scratch** exports the full proposed combination
+  and checks for duplicates at runtime. Neither mode removes existing assignments;
+  review obsolete grants separately. The script selects the target subscription and stops on
   errors; it does not switch the vault's authorization model. It is safe to re-run
   after a partial failure: assignments already effective at the vault are skipped.
 - Existing coverage is not a complete effective-access assessment. Group membership,
@@ -79,10 +95,16 @@ The production bundle is emitted to the `dist` folder, which is already ignored 
   evaluated. Verify effective access before changing a production vault.
 - Unmapped permissions and required Azure data-fetch failures stop analysis rather
   than being interpreted as missing or fully covered data.
-- In Offline Mode, full vault JSON supplies its target resource ID. For policy-only
+- In Offline Mode, prefer full `az keyvault show` JSON and the output of
+  `az role definition list --scope <vault-resource-id>`. Offline analysis does
+  not load existing assignments. Full vault JSON supplies its target resource ID
+  and authorization model. A conflicting target ID is rejected. For policy-only
   JSON, optionally enter the real **Target vault resource ID** before analysis.
   Without a real target, analysis and data reports work, but PowerShell export is
   blocked. Resource ID validation checks syntax, not whether the vault exists.
+  Without a target the app cannot check role scopes. With a target, roles with
+  explicit scopes must match the vault or an ancestor; offline data cannot
+  establish management-group ancestry.
 
 ## Manual / Interactive Mode
 
@@ -149,7 +171,9 @@ inlined and a small script for strategy tabs, totals and the theme toggle.
 2. **Mapping** – Loads `accessPolicyRbacMapping.csv` (identical to Microsoft's
    [access policy to RBAC comparison tool](https://github.com/Azure/KeyVault-AccessPolicyToRBAC-CompareTool)
    mapping) to map legacy permissions to RBAC data actions. `all` expands to every
-   permission in its category except the privileged Purge and Release.
+   permission in its category except the privileged Purge and Release. The
+   [RBAC-only certificate release action](https://learn.microsoft.com/azure/role-based-access-control/permissions/security#microsoftkeyvault)
+   is also counted when a wildcard grants more than the policy requests.
 3. **Analysis** – Each strategy scores a role set as covered × coverage weight −
    excess × excess weight − extra roles × role weight and returns the best-scoring
    set, found with an exact branch-and-bound search over the roles that cover
@@ -177,7 +201,7 @@ inlined and a small script for strategy tabs, totals and the theme toggle.
 - **Token errors** – Ensure you use the correct token command for each field.
 - **Expired tokens** – Tokens expire after ~1 hour; generate a new one.
 - **GUIDs instead of names** – Provide the optional Graph token.
-- **Build issues** – Run `npm install`; delete `node_modules` and `package-lock.json` then reinstall if problems persist.
+- **Build issues** – Use Node.js 24 as in CI and run `npm ci` without deleting `package-lock.json`.
 
 ## Technologies
 

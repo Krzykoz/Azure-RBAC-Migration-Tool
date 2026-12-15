@@ -61,18 +61,19 @@ export const useExport = ({
   const handleExport = async (format: ExportFormat): Promise<void> => {
     if (exportBlocker(format)) return;
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, -5);
+    const suffix = selected[0].planFromScratch ? `from-scratch-${timestamp}` : timestamp;
 
     switch (format) {
       case 'csv':
-        downloadFile(exportToCSV(selected, selectedRoles, resolvedNames), `${vaultName}-migration-${timestamp}.csv`, 'text/csv');
+        downloadFile(exportToCSV(selected, selectedRoles, resolvedNames), `${vaultName}-migration-${suffix}.csv`, 'text/csv');
         break;
       case 'json':
-        downloadFile(exportToJSON(selected, selectedRoles, resolvedNames), `${vaultName}-migration-${timestamp}.json`, 'application/json');
+        downloadFile(exportToJSON(selected, selectedRoles, resolvedNames), `${vaultName}-migration-${suffix}.json`, 'application/json');
         break;
       case 'powershell':
         downloadFile(
           exportToPowerShell(selected, selectedRoles, resolvedNames, vaultResourceId),
-          `${vaultName}-migration-${timestamp}.ps1`,
+          `${vaultName}-migration-${suffix}.ps1`,
           'text/plain'
         );
         break;
@@ -85,7 +86,7 @@ export const useExport = ({
           subscriptionId,
           css: collectAppCss(),
         });
-        downloadFile(html, `${vaultName}-analysis-${timestamp}.html`, 'text/html');
+        downloadFile(html, `${vaultName}-analysis-${suffix}.html`, 'text/html');
         break;
       }
     }
