@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAzureData } from '../../ui/hooks/useAzureData';
 import { useManualRoles } from '../../ui/hooks/useManualRoles';
+import { useAnalysis } from '../../ui/hooks/useAnalysis';
+import { useAnalysisWorker } from '../../ui/hooks/useAnalysisWorker';
+import type { AnalysisMessage } from '../../ui/hooks/analysis.worker';
+import { analyzePolicies } from '../../core/analysis/engine';
+import { getPolicyKey } from '../../core/identity/policyKey';
+import { makePolicy, makeRole } from '../../testing/factories';
 import {
   getKeyVaults, getRoleAssignments, getRoleDefinitions, getSubscriptions,
   resolveBatchIdentities, validateToken,
@@ -126,6 +132,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   hooks.unmount();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.resetAllMocks();
 });
@@ -147,7 +155,7 @@ describe('useAzureData request ownership', () => {
     await settle();
     expect(render()).toMatchObject({ vaults: [vault], availableRoles: [role], roleAssignments: [assignment] });
     expect(getRoleAssignments).toHaveBeenCalledTimes(1);
-    expect(getKeyVaults).toHaveBeenCalledWith('second', 'a', [assignment], expect.any(AbortSignal));
+    expect(await vi.mocked(getKeyVaults).mock.calls[0][2]).toEqual([assignment]);
 
     vi.mocked(getRoleDefinitions).mockRejectedValueOnce(new Error('roles denied'));
     render().setSelectedSub(otherSub);
@@ -207,7 +215,9 @@ describe('useAzureData request ownership', () => {
     render();
     await settle();
     const pending = render().resolveIdentities(['p'], ['app']);
-    expect(resolveBatchIdentities).toHaveBeenCalledWith(['p'], 'graph', ['app'], expect.any(AbortSignal));
+    expect(resolveBatchIdentities).toHaveBeenCalledWith(['p'], 'graph', ['app'], expect.any(AbortSignal), expect.any(Function));
+    const onBatch = vi.mocked(resolveBatchIdentities).mock.calls[0][4]!;
+    expect(render().resolvingNames).toBe(true);
     if (change === 'subscription') {
       render().setSelectedSub(otherSub);
       render();
@@ -218,9 +228,33 @@ describe('useAzureData request ownership', () => {
       hooks.unmount();
     }
     expect(vi.mocked(resolveBatchIdentities).mock.calls[0][3]?.aborted).toBe(true);
+    onBatch({ p: { name: 'Old name', type: 'User' } });
     names.resolve({ p: { name: 'Old name', type: 'User' } });
     await pending;
     expect(render().resolvedNames).toEqual({});
+  });
+
+  it('shows partial vaults while roles load, then discards them if required data fails', async () => {
+    const roles = deferred<RoleDefinition[]>();
+    const vaults = deferred<KeyVault[]>();
+    vi.mocked(getRoleDefinitions).mockReturnValueOnce(roles.promise);
+    vi.mocked(getKeyVaults).mockReturnValueOnce(vaults.promise);
+    const render = () => hooks.render(() => useAzureData({ armToken: 'arm' }));
+    render();
+    await settle();
+    render().setSelectedSub(sub);
+    render();
+    await settle();
+    const onProgress = vi.mocked(getKeyVaults).mock.calls[0][4]!;
+    onProgress([vault], 2);
+    expect(render()).toMatchObject({
+      status: MigrationStatus.LOADING, vaults: [vault], progress: { vaultTotal: 2, assignments: 1 },
+    });
+    render().setSelectedVault(vault);
+    roles.reject(new Error('roles denied'));
+    await settle();
+    onProgress([vault, vault], 2);
+    expect(render()).toMatchObject({ status: MigrationStatus.ERROR, vaults: [], selectedVault: null });
   });
 
   it('retains the offline shape without making network calls', async () => {
@@ -234,6 +268,96 @@ describe('useAzureData request ownership', () => {
     expect(getSubscriptions).not.toHaveBeenCalled();
     expect(getKeyVaults).not.toHaveBeenCalled();
     expect(resolveBatchIdentities).not.toHaveBeenCalled();
+  });
+});
+
+describe('useAnalysis worker ownership', () => {
+  const policy = makePolicy({ keys: ['Decrypt', 'Encrypt', 'Sign'] }, { type: 'User' });
+  const other = makePolicy({ keys: ['Sign'] }, { objectId: 'other' });
+  const required = ['decrypt/action', 'encrypt/action', 'sign/action'].map((action) => `Microsoft.KeyVault/vaults/keys/${action}`);
+  const roles = [
+    makeRole('Broad', [...required, 'Microsoft.KeyVault/vaults/keys/delete']),
+    ...required.map((action) => makeRole(action, [action])),
+  ];
+  const selectedVault = { ...vault, accessPolicies: [policy, other] };
+  const [first, second] = analyzePolicies(selectedVault.accessPolicies, roles);
+  const render = () => hooks.render(() => useAnalysis({
+    selectedVault, availableRoles: roles, roleAssignments: undefined, resolvedNames: {}, includeCustomRoles: true,
+  }));
+  class TestWorker {
+    terminate = vi.fn();
+    postMessage = vi.fn();
+    onerror!: (event: { message: string }) => void;
+    onmessage!: (event: { data: AnalysisMessage }) => void;
+  }
+  const start = () => {
+    const worker = new TestWorker();
+    vi.stubGlobal('Worker', class { constructor() { return worker; } });
+    vi.useFakeTimers();
+    render().runAnalysis();
+    expect(render()).toMatchObject({ status: MigrationStatus.ANALYZING, results: [] });
+    return worker;
+  };
+
+  it('keeps manual suggestions available when worker creation is blocked', () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('Worker', class { constructor() { throw new Error('Worker blocked'); } });
+    const request = { policy, roles };
+    const manual = () => hooks.render(() => useAnalysisWorker(request));
+    expect(manual().status).toBe(MigrationStatus.ANALYZING);
+    vi.runAllTimers();
+    expect(manual()).toMatchObject({ status: MigrationStatus.COMPLETE, results: [first], error: null });
+  });
+
+  it('recovers from an unavailable worker script and can cancel the local run', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const worker = start();
+    worker.onerror({ message: '' });
+    vi.advanceTimersToNextTimer();
+    expect(render()).toMatchObject({
+      status: MigrationStatus.ANALYZING, results: [{ originalPolicy: policy }], error: null,
+    });
+    render().clearResults();
+    render();
+    vi.runAllTimers();
+    expect(render()).toMatchObject({ status: MigrationStatus.IDLE, results: [] });
+  });
+
+  it('selects least excess immediately and preserves a strategy change across subsequent rows', () => {
+    const worker = start();
+    worker.onmessage({ data: { result: first } });
+    expect(render()).toMatchObject({ status: MigrationStatus.ANALYZING, results: [first] });
+    const key = getPolicyKey(policy);
+    const index = render().selectedRoles[key];
+    expect(first.recommendations[index]).toMatchObject({ confidence: 100, excessPermissions: [] });
+    const alternate = index === 0 ? 1 : 0;
+    render().selectRole(key, alternate);
+    worker.onmessage({ data: { result: second } });
+    worker.onmessage({ data: { done: true } });
+    vi.runAllTimers();
+    expect(render()).toMatchObject({
+      status: MigrationStatus.COMPLETE, results: [first, second],
+      selectedRoles: { [key]: alternate }, selectedForExport: new Set([key]),
+    });
+    expect(worker.terminate).toHaveBeenCalled();
+  });
+
+  it('cancels buffered rows and ignores late messages after restart or error', () => {
+    const old = start();
+    old.onmessage({ data: { result: first } });
+    old.onmessage({ data: { result: second } });
+    render().clearResults();
+    expect(render().status).toBe(MigrationStatus.IDLE);
+    expect(old.terminate).toHaveBeenCalled();
+    const current = start();
+    old.onmessage({ data: { done: true } });
+    vi.runAllTimers();
+    expect(render()).toMatchObject({ status: MigrationStatus.ANALYZING, results: [] });
+    current.onmessage({ data: { result: first } });
+    current.onmessage({ data: { error: 'Unsupported permission' } });
+    current.onmessage({ data: { done: true } });
+    expect(render()).toMatchObject({ status: MigrationStatus.ERROR, error: 'Unsupported permission', results: [] });
   });
 });
 

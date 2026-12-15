@@ -59,6 +59,13 @@ The production bundle is emitted to the `dist` folder, which is already ignored 
    ```
 2. Open the app, paste the Management token (and optionally the Graph token), and click **Connect**.
 3. Select a subscription and a Key Vault, then click **Run Analysis**.
+   Vaults appear as Azure returns their details. Analysis starts only after all
+   required data loads. A browser worker calculates recommendations in the
+   background, so you can review each identity and switch strategies as results
+   arrive. **Cancel analysis** discards partial results. Export becomes available
+   once all policies have been analyzed. Optional Graph lookups run in parallel.
+   If the browser cannot start the worker, the page runs the same analysis locally,
+   yielding between policies. Manual Mode uses the same fallback.
 4. By default, online analysis recommends only **additional** roles for gaps.
    Check **Plan from scratch** to optimize the full policy instead, even if an
    existing role already covers it. Current assignments remain visible for

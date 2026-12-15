@@ -138,14 +138,14 @@ export const analyzeExistingCoverage = (
   catalog
 );
 
-/** Calculate current coverage independently of the plan so both modes can show it. */
-export const analyzeVault = (
+/** Build the vault indexes once, then yield each policy as soon as its plan is ready. */
+export function* analyzeVaultRows(
   vault: KeyVault,
   roles: RoleDefinition[],
   assignments: RoleAssignment[] | undefined,
   includeCustomRoles: boolean,
   planFromScratch = false
-): MigrationAnalysis[] => {
+): Generator<MigrationAnalysis> {
   if (vault.enableRbacAuthorization) {
     throw new Error('This vault already uses Azure RBAC. Its legacy access policies are inactive.');
   }
@@ -166,7 +166,7 @@ export const analyzeVault = (
       // ARM returned these roles at the subscription; pasted data cannot establish MG ancestry.
       (assignments !== undefined && /^\/providers\/Microsoft\.Management\/managementGroups\/[^/]+$/i.test(scope)));
   });
-  return vault.accessPolicies.map((originalPolicy) => {
+  for (const originalPolicy of vault.accessPolicies) {
     const required = catalog.getRequiredActions(originalPolicy);
     const existingCoverage = assignments && coverageForPrincipal(
       required, byPrincipal.get(originalPolicy.objectId.toLowerCase()) ?? [], rolesById, catalog
@@ -174,11 +174,33 @@ export const analyzeVault = (
     const recommendations = recommendRoles(
       required, candidates, ANALYSIS_STRATEGIES, catalog, planFromScratch ? undefined : existingCoverage
     );
-    return {
+    yield {
       originalPolicy,
       existingCoverage,
       planFromScratch: planFromScratch || !assignments,
       recommendations: mergeDuplicateStrategies(recommendations),
     };
-  });
-};
+  }
+}
+
+export const analyzeVault = (...args: Parameters<typeof analyzeVaultRows>): MigrationAnalysis[] =>
+  Array.from(analyzeVaultRows(...args));
+
+export type AnalysisRequest =
+  | { policy: AccessPolicyEntry; roles: RoleDefinition[] }
+  | {
+      vault: KeyVault;
+      roles: RoleDefinition[];
+      assignments?: RoleAssignment[];
+      includeCustomRoles: boolean;
+      planFromScratch?: boolean;
+    };
+
+export function* analyzeRequest(request: AnalysisRequest): Generator<MigrationAnalysis> {
+  if ('policy' in request) {
+    yield* analyzePolicies([request.policy], request.roles);
+  } else {
+    const { vault, roles, assignments, includeCustomRoles, planFromScratch } = request;
+    yield* analyzeVaultRows(vault, roles, assignments, includeCustomRoles, planFromScratch);
+  }
+}
