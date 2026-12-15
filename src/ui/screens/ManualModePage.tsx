@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { AccessPolicyEntry, MigrationAnalysis } from '../../core/types';
+import { AccessPolicyEntry, MigrationStatus } from '../../core/types';
 import { LEGACY_KEY_VAULT_PERMISSIONS } from '../../core/permissions/legacy';
-import { analyzePolicies } from '../../core/analysis/engine';
+import { useAnalysisWorker } from '../hooks/useAnalysisWorker';
 import { ArrowLeftIcon, ShieldCheckIcon } from '../icons';
 import {
   CATEGORY_ORDER,
@@ -29,7 +29,7 @@ export const ManualModePage: React.FC<ManualModePageProps> = ({ onBack }) => {
   );
 
   // Suggestions recompute live whenever the selection or the active role set changes.
-  const result: MigrationAnalysis | null = useMemo(() => {
+  const request = useMemo(() => {
     if (totalSelected === 0) return null;
     if (!activeRoles || activeRoles.length === 0) return null;
 
@@ -46,8 +46,9 @@ export const ManualModePage: React.FC<ManualModePageProps> = ({ onBack }) => {
       },
     };
 
-    return analyzePolicies([policy], activeRoles)[0] ?? null;
+    return { policy, roles: activeRoles };
   }, [selected, activeRoles, totalSelected]);
+  const { results: [result], status, error } = useAnalysisWorker(request);
 
   const togglePermission = (cat: Category, perm: string) => {
     setSelected((prev) => {
@@ -145,6 +146,10 @@ export const ManualModePage: React.FC<ManualModePageProps> = ({ onBack }) => {
                   : 'Load role definitions from a subscription to see suggestions.'
               }
             />
+          ) : status === MigrationStatus.ANALYZING ? (
+            <p role="status" className="text-sm text-neutral-700 dark:text-neutral-300">Finding matching roles…</p>
+          ) : error ? (
+            <p role="alert" className="text-sm text-red-800 dark:text-red-300">{error}</p>
           ) : result ? (
             <ManualResults result={result} />
           ) : (

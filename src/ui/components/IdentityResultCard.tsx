@@ -1,5 +1,6 @@
 import React from 'react';
 import { MigrationAnalysis } from '../../core/types';
+import { getPolicyKey } from '../../core/identity/policyKey';
 import { UserIcon, GroupIcon, AppIcon, UnknownIcon, CheckCircleIcon, ShieldCheckIcon, CompoundIdentityIcon } from '../icons';
 import { PermissionVisualizer, SUMMARY_RESET } from './PermissionVisualizer';
 import { CoverageBanner } from './CoverageBanner';
@@ -52,19 +53,19 @@ interface IdentityResultCardProps {
   resolvedNames: ResolvedNames;
   rowId: string;
   selectedIdx: number;
-  onSelectRole?: (recIdx: number) => void;
+  onSelectRole?: (policyKey: string, recIdx: number) => void;
   /** Export selection; omitted in the static report. */
   selection?: { checked: boolean; onToggle: () => void };
 }
 
-export const IdentityResultCard: React.FC<IdentityResultCardProps> = ({
+export const IdentityResultCard = React.memo(function IdentityResultCard({
   res,
   resolvedNames,
   rowId,
   selectedIdx,
   onSelectRole,
   selection,
-}) => {
+}: IdentityResultCardProps) {
   const policy = res.originalPolicy;
   const recs = res.recommendations;
   const coverage = res.existingCoverage;
@@ -172,7 +173,7 @@ export const IdentityResultCard: React.FC<IdentityResultCardProps> = ({
                     data-tab-row={rowId}
                     data-idx={recIdx}
                     aria-pressed={recIdx === selectedIdx}
-                    onClick={() => onSelectRole?.(recIdx)}
+                    onClick={() => onSelectRole?.(getPolicyKey(policy), recIdx)}
                     title={rec.reasoning}
                     className="px-2 py-1 rounded-sm text-xs font-semibold border transition-colors bg-white border-neutral-200 text-neutral-700 hover:border-brand-300 dark:bg-neutral-800 dark:border-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-200 aria-pressed:bg-brand-50 aria-pressed:border-brand-600 aria-pressed:text-brand-700 dark:aria-pressed:bg-brand-900/20 dark:aria-pressed:border-brand-300 dark:aria-pressed:text-brand-300"
                   >
@@ -235,4 +236,4 @@ export const IdentityResultCard: React.FC<IdentityResultCardProps> = ({
       </div>
     </div>
   );
-};
+});

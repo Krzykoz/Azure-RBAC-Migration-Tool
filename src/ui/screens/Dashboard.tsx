@@ -3,11 +3,12 @@ import { MigrationStatus, KeyVault, RoleDefinition, Subscription } from '../../c
 import { useAzureData } from '../hooks/useAzureData';
 import { useAnalysis } from '../hooks/useAnalysis';
 import { useExport, EXPORT_FORMATS } from '../hooks/useExport';
-import { ArrowRightIcon, ShieldCheckIcon, CheckCircleIcon, DownloadIcon } from '../icons';
+import { ArrowRightIcon, ShieldCheckIcon, CheckCircleIcon, DownloadIcon, LoaderIcon } from '../icons';
 import { SidePanel } from '../components/SidePanel';
 import { AnalysisResults } from '../components/AnalysisResults';
 import { Checkbox } from '../primitives/Checkbox';
-import { isCompoundIdentity } from '../../core/identity/identity';
+import { describeIdentity, isCompoundIdentity } from '../../core/identity/identity';
+import { selectedRecommendationIndex } from '../../core/identity/policyKey';
 
 interface DashboardProps {
   armToken: string;
@@ -24,8 +25,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
 }) => {
   const [includeCustomRoles, setIncludeCustomRoles] = useState(true);
   const [planFromScratch, setPlanFromScratch] = useState(false);
-  const [analyzed, setAnalyzed] = useState(false);
-  const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
 
   const {
@@ -39,14 +38,18 @@ export const Dashboard: React.FC<DashboardProps> = ({
     roleAssignments,
     resolvedNames,
     status: dataStatus,
+    progress,
+    resolvingNames,
     error: azureError,
     resolveIdentities,
   } = useAzureData({ armToken, graphToken, offlineData });
 
   const {
     results,
+    status: analysisStatus,
+    error: analysisError,
     selectedRoles,
-    setSelectedRoles,
+    selectRole,
     selectedForExport,
     setSelectedForExport,
     runAnalysis,
@@ -71,45 +74,29 @@ export const Dashboard: React.FC<DashboardProps> = ({
     theme,
   });
 
-  // Resolve identities when results change
-  useEffect(() => {
-    if (results.length > 0 && !offlineData) {
-      const idsToResolve: string[] = [];
-      const applicationIds: string[] = [];
-      results.forEach((r) => {
-        idsToResolve.push(r.originalPolicy.objectId);
-        if (isCompoundIdentity(r.originalPolicy)) {
-          applicationIds.push(r.originalPolicy.applicationId!);
-        }
-      });
-      resolveIdentities(idsToResolve, applicationIds);
-    }
-  }, [results, offlineData, resolveIdentities]);
+  const status = dataStatus !== MigrationStatus.IDLE ? dataStatus : analysisStatus;
+  const analyzing = status === MigrationStatus.ANALYZING;
+  const activeVault = analyzing || status === MigrationStatus.COMPLETE ? selectedVault : null;
+  const nextPolicy = activeVault?.accessPolicies[results.length];
+  const latest = analyzing ? results.at(-1) : undefined;
+  const recommendation = latest?.recommendations[selectedRecommendationIndex(latest, selectedRoles)];
 
-  // Data loading states win; otherwise the outcome of the last analysis run.
-  const status =
-    dataStatus !== MigrationStatus.IDLE ? dataStatus
-      : analysisError ? MigrationStatus.ERROR
-        : analyzed ? MigrationStatus.COMPLETE
-          : MigrationStatus.IDLE;
+  // Start one batched lookup alongside the worker, not one per incoming row.
+  useEffect(() => {
+    if (!activeVault || offlineData || !graphToken) return;
+    const controller = new AbortController();
+    const policies = activeVault.accessPolicies;
+    void resolveIdentities(
+      policies.map((policy) => policy.objectId),
+      policies.filter(isCompoundIdentity).map((policy) => policy.applicationId!),
+      controller.signal
+    );
+    return () => controller.abort();
+  }, [activeVault, offlineData, graphToken, resolveIdentities]);
 
   const resetAnalysis = () => {
-    setAnalyzed(false);
-    setAnalysisError(null);
     setExportError(null);
     clearResults();
-  };
-
-  const handleAnalyze = () => {
-    if (!selectedVault) return;
-    setAnalysisError(null);
-    try {
-      runAnalysis();
-      setAnalyzed(true);
-    } catch (err) {
-      console.error(err);
-      setAnalysisError(err instanceof Error ? err.message : 'Analysis failed.');
-    }
   };
 
   const handleSelectVault = (vault: KeyVault) => {
@@ -279,7 +266,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
                   {/* Analyze Button */}
                   <button
-                    onClick={handleAnalyze}
+                    onClick={analyzing ? resetAnalysis : runAnalysis}
                     disabled={
                       status === MigrationStatus.COMPLETE ||
                       status === MigrationStatus.LOADING ||
@@ -294,6 +281,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
                       <>
                         <CheckCircleIcon className="w-4 h-4" /> Analysis Complete
                       </>
+                    ) : status === MigrationStatus.LOADING ? (
+                      'Waiting for Azure…'
+                    ) : analyzing ? (
+                      'Cancel analysis'
                     ) : (
                       <>
                         Run Analysis <ArrowRightIcon className="w-4 h-4" />
@@ -309,14 +300,58 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <div className="min-w-0 p-4 sm:p-6 flex-1">
             {exportError && <p role="alert" className="mb-4 text-sm text-red-800 dark:text-red-300">Export failed: {exportError}</p>}
             {status === MigrationStatus.LOADING && (
-              <p role="status" className="text-sm text-neutral-700 dark:text-neutral-300">
-                {selectedSub ? 'Loading vaults, roles and assignments…' : 'Loading subscriptions…'}
-              </p>
+              <div role="status" className="space-y-2 text-sm text-neutral-700 dark:text-neutral-300">
+                <p className="flex items-center gap-2 font-medium">
+                  <LoaderIcon className="h-4 w-4 animate-spin" />
+                  {!selectedSub ? 'Loading subscriptions…' : progress.vaultTotal === undefined
+                    ? 'Loading subscription data…'
+                    : `Key Vaults loaded: ${vaults.length} of ${progress.vaultTotal}`}
+                </p>
+                {selectedSub && (
+                  <p>
+                    {progress.roles === undefined ? 'Loading roles…' : `Roles loaded: ${progress.roles}`}
+                    {' · '}
+                    {progress.assignments === undefined ? 'Loading assignments…' : `Assignments loaded: ${progress.assignments}`}
+                  </p>
+                )}
+              </div>
+            )}
+            {analyzing && activeVault && (
+              <div className="mb-4 space-y-1 text-sm text-neutral-800 dark:text-neutral-200">
+                <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                  <p role="status" className="shrink-0 font-medium tabular-nums">
+                    Analyzed {results.length} of {activeVault.accessPolicies.length} identities
+                  </p>
+                  {nextPolicy && (
+                    <p className="truncate text-neutral-700 dark:text-neutral-300">
+                      Next: {describeIdentity(nextPolicy, resolvedNames).displayName || nextPolicy.objectId}
+                    </p>
+                  )}
+                </div>
+                <progress
+                  aria-label="Identities analyzed"
+                  className="block h-2 w-full accent-brand-600 dark:accent-brand-300"
+                  value={results.length}
+                  max={activeVault.accessPolicies.length}
+                />
+                {latest && (
+                  <p className="truncate text-neutral-700 dark:text-neutral-300">
+                    {recommendation ? `${recommendation.confidence}% coverage` : 'Latest result'}
+                    {' · '}{describeIdentity(latest.originalPolicy, resolvedNames).displayName || latest.originalPolicy.objectId}
+                    {recommendation && ` · ${recommendation.roleName}`}
+                  </p>
+                )}
+              </div>
+            )}
+            {activeVault && resolvingNames && (
+              <p role="status" className="mb-4 text-sm text-neutral-700 dark:text-neutral-300">Resolving identity names with Microsoft Graph…</p>
             )}
             {status === MigrationStatus.ERROR && (
               <div role="alert" className="rounded border border-red-200 bg-red-50 p-4 text-sm text-red-800 dark:border-red-900 dark:bg-red-900/20 dark:text-red-300">
                 <p className="font-semibold">{analysisError || azureError || 'Unable to complete the operation.'}</p>
-                <p className="mt-2">Select another subscription or vault, or sign out and reconnect with a fresh token.</p>
+                <p className="mt-2">{analysisError
+                  ? 'Check the vault policies and roles, then run the analysis again.'
+                  : 'Select another subscription or vault, or sign out and reconnect with a fresh token.'}</p>
               </div>
             )}
             {/* Empty State - No Vault Selected */}
@@ -400,14 +435,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </div>
             )}
 
-            {/* Complete State - Show Results */}
-            {status === MigrationStatus.COMPLETE && (
+            {activeVault && results.length > 0 && (
               <AnalysisResults
                 results={results}
                 selectedRoles={selectedRoles}
                 resolvedNames={resolvedNames}
-                onSelectRole={(policyKey, recIdx) => setSelectedRoles((prev) => ({ ...prev, [policyKey]: recIdx }))}
-                selection={{ selected: selectedForExport, onChange: setSelectedForExport }}
+                onSelectRole={selectRole}
+                selection={analyzing ? undefined : { selected: selectedForExport, onChange: setSelectedForExport }}
               />
             )}
           </div>

@@ -114,6 +114,20 @@ describe('ARM required data and pagination', () => {
 });
 
 describe('vault detail loading', () => {
+  it('publishes ready vaults without waiting for earlier requests, preserving final list order', async () => {
+    const other = { ...vault, id: `${vaultId}2`, name: 'vault2' };
+    let finishFirst!: (response: Response) => void;
+    fetchMock.mockResolvedValueOnce(json({ value: [{ id: vaultId }, { id: other.id }] }))
+      .mockReturnValueOnce(new Promise((resolve) => { finishFirst = resolve; }))
+      .mockResolvedValueOnce(json(other));
+    const progress = vi.fn();
+    const loading = getKeyVaults('token', 'sub', [], undefined, progress);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(progress).toHaveBeenLastCalledWith([expect.objectContaining({ id: other.id })], 2);
+    finishFirst(json(vault));
+    expect((await loading).map((v) => v.id)).toEqual([vaultId, other.id]);
+  });
+
   it('reuses fetched assignments as its principal-type cache without a second request', async () => {
     fetchMock.mockResolvedValueOnce(json({ value: [assignment] }))
       .mockResolvedValueOnce(json({ value: [{ id: vaultId }] }))
@@ -174,7 +188,9 @@ describe('Graph identity resolution', () => {
     fetchMock.mockResolvedValueOnce(json({
       value: [{ id: 'user', displayName: 'Alice', '@odata.type': '#microsoft.graph.user' }],
     })).mockResolvedValueOnce(json({ id: 'service-principal', displayName: 'My app' }));
-    const resolved = await resolveBatchIdentities(['user'], 'graph-token', [appId, appId]);
+    const onBatch = vi.fn();
+    const resolved = await resolveBatchIdentities(['user'], 'graph-token', [appId, appId], undefined, onBatch);
+    expect(onBatch.mock.calls.map(([batch]) => Object.keys(batch))).toEqual([['user'], ['service-principal', appId]]);
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body)).ids).toEqual(['user']);
     expect(String(fetchMock.mock.calls[1][0])).toContain(`/servicePrincipals(appId='${appId}')`);
     expect(resolved.user.name).toBe('Alice');

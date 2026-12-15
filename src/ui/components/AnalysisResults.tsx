@@ -74,8 +74,8 @@ export const AnalysisResults: React.FC<AnalysisResultsProps> = ({
   };
 
   return (
-    <div className="min-w-0 space-y-6 fade-in-up sm:space-y-8">
-      <CoverageChart rows={chartRows} interactiveReport={!selection} />
+    <div className="min-w-0 space-y-6 sm:space-y-8">
+      <CoverageChart rows={chartRows} interactiveReport={!onSelectRole} />
 
       <div>
         <p className="mb-4 text-sm text-neutral-700 dark:text-neutral-300">
@@ -129,7 +129,7 @@ export const AnalysisResults: React.FC<AnalysisResultsProps> = ({
                         resolvedNames={resolvedNames}
                         rowId={rowIds.get(res)!}
                         selectedIdx={selectedRecommendationIndex(res, selectedRoles)}
-                        onSelectRole={onSelectRole && ((recIdx) => onSelectRole(policyKey, recIdx))}
+                        onSelectRole={onSelectRole}
                         selection={selection && {
                           checked: selection.selected.has(policyKey),
                           onToggle: () => toggleSelection([res]),

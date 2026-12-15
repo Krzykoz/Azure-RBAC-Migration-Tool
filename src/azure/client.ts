@@ -1,4 +1,4 @@
-import { Subscription, KeyVault, RoleDefinition, IdentityType, RoleAssignment } from '../core/types';
+import { Subscription, KeyVault, RoleDefinition, RoleAssignment } from '../core/types';
 import {
   KeyVaultResponse,
   SubscriptionResponse,
@@ -13,6 +13,7 @@ import {
 import { AZURE_API_VERSIONS, AZURE_ENDPOINTS, ANALYSIS_CONSTANTS } from '../core/constants';
 import { isKeyVaultDataRole } from '../core/analysis/coverage';
 import { requireRoleDefinitions } from '../core/roles/normalization';
+import type { ResolvedNames } from '../core/identity/identity';
 
 const { ARM, GRAPH } = AZURE_ENDPOINTS;
 const API = AZURE_API_VERSIONS;
@@ -182,12 +183,13 @@ export const resolveBatchIdentities = async (
   objectIds: string[],
   token: string,
   applicationIds: string[] = [],
-  signal?: AbortSignal
-): Promise<Record<string, { name: string; type: IdentityType }>> => {
+  signal?: AbortSignal,
+  onBatch?: (names: ResolvedNames) => void
+): Promise<ResolvedNames> => {
   if (objectIds.length === 0 && applicationIds.length === 0) return {};
 
   const uniqueIds = [...new Set(objectIds)];
-  const results: Record<string, { name: string; type: IdentityType }> = {};
+  const results: ResolvedNames = {};
   const chunkSize = ANALYSIS_CONSTANTS.GRAPH_BATCH_SIZE;
 
   for (let i = 0; i < uniqueIds.length; i += chunkSize) {
@@ -210,7 +212,9 @@ export const resolveBatchIdentities = async (
 
       if (response.ok) {
         const data = (await response.json()) as GraphResponse;
-        Object.assign(results, parseGraphResponse(data));
+        const names = parseGraphResponse(data);
+        Object.assign(results, names);
+        if (!signal?.aborted) onBatch?.(names);
       } else {
         console.warn(
           `Graph API resolution failed (Status: ${response.status}). Ensure you provided a valid Graph Token.`
@@ -235,10 +239,12 @@ export const resolveBatchIdentities = async (
         const resolved = parseGraphResponse({
           value: [{ ...principal, '@odata.type': '#microsoft.graph.servicePrincipal' }],
         });
-        Object.assign(results, resolved);
         const identity = resolved[principal.id.toLowerCase()];
-        if (identity) results[appId.toLowerCase()] = identity;
+        if (identity) resolved[appId.toLowerCase()] = identity;
+        Object.assign(results, resolved);
+        if (!signal?.aborted) onBatch?.(resolved);
       } catch (e) {
+        if (signal?.aborted) return;
         console.warn(`Graph application resolution failed for ${appId}`, e);
       }
     }));
@@ -250,8 +256,9 @@ export const resolveBatchIdentities = async (
 export const getKeyVaults = async (
   token: string,
   subscriptionId: string,
-  roleAssignments?: RoleAssignment[],
-  signal?: AbortSignal
+  roleAssignments?: RoleAssignment[] | Promise<RoleAssignment[]>,
+  signal?: AbortSignal,
+  onProgress?: (vaults: KeyVault[], total: number) => void
 ): Promise<KeyVault[]> => {
   const listUrl = `${ARM}/subscriptions/${encodeIdentifier(subscriptionId, 'Subscription ID')}/resources?$filter=resourceType eq 'Microsoft.KeyVault/vaults'&api-version=${API.RESOURCES}`;
 
@@ -259,11 +266,9 @@ export const getKeyVaults = async (
     azureFetchAllPages<{ id: string }>(listUrl, token, signal),
     roleAssignments ?? getRoleAssignments(token, subscriptionId, signal),
   ]);
+  signal?.throwIfAborted();
   const principalTypeCache = parsePrincipalTypes({ value: assignments });
-
-  if (!listValue || listValue.length === 0) {
-    return [];
-  }
+  onProgress?.([], listValue.length);
 
   const concurrencyLimit = ANALYSIS_CONSTANTS.VAULT_CONCURRENCY_LIMIT;
   const results: KeyVault[] = [];
@@ -272,12 +277,15 @@ export const getKeyVaults = async (
     signal?.throwIfAborted();
     const chunk = listValue.slice(i, i + concurrencyLimit);
 
-    const chunkPromises = chunk.map(async (resource) => {
+    const chunkPromises = chunk.map(async (resource, index) => {
       try {
         const vaultUrl = `${ARM}${encodeResourceId(resource.id)}?api-version=${API.KEYVAULT}`;
         const vaultData = await azureFetch<KeyVaultResponse>(vaultUrl, token, signal);
-        return parseKeyVaultResponse(vaultData, principalTypeCache);
+        signal?.throwIfAborted();
+        results[i + index] = parseKeyVaultResponse(vaultData, principalTypeCache);
+        onProgress?.(results.filter(Boolean), listValue.length);
       } catch (e) {
+        signal?.throwIfAborted();
         console.error(`Failed to fetch details for vault ${resource.id}`, e);
         throw new AzureError(
           `Failed to load vault "${resource.id}": ${e instanceof Error ? e.message : String(e)}`,
@@ -286,8 +294,7 @@ export const getKeyVaults = async (
       }
     });
 
-    const chunkResults = await Promise.all(chunkPromises);
-    results.push(...chunkResults);
+    await Promise.all(chunkPromises);
   }
 
   return results;

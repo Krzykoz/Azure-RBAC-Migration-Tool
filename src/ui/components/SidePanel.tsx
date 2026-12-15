@@ -112,7 +112,7 @@ export const SidePanel: React.FC<SidePanelProps> = ({
           </div>
 
           <div className="max-h-[400px] overflow-y-auto p-1 scrollbar-thin">
-            {isLoading ? (
+            {isLoading && vaults.length === 0 ? (
               <div className="flex justify-center p-4"><LoaderIcon className="animate-spin w-5 h-5 text-brand-600" /></div>
             ) : filteredVaults.length === 0 ? (
               <p className="text-sm text-neutral-700 dark:text-neutral-400 p-4 text-center">No Key Vaults found.</p>

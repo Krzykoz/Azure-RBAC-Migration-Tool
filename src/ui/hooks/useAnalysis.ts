@@ -4,9 +4,11 @@ import {
   RoleDefinition,
   RoleAssignment,
   MigrationAnalysis,
+  MigrationStatus,
   IdentityType,
 } from '../../core/types';
-import { analyzeVault } from '../../core/analysis/engine';
+import type { AnalysisRequest } from '../../core/analysis/engine';
+import { useAnalysisWorker } from './useAnalysisWorker';
 import { pickRecommendedIndex } from '../../core/presentation/recommendationPicker';
 import { getPolicyKey } from '../../core/identity/policyKey';
 import { resolveIdentityType } from '../../core/identity/identity';
@@ -22,8 +24,10 @@ interface UseAnalysisProps {
 
 interface UseAnalysisResult {
   results: MigrationAnalysis[];
+  status: MigrationStatus;
+  error: string | null;
   selectedRoles: Record<string, number>;
-  setSelectedRoles: React.Dispatch<React.SetStateAction<Record<string, number>>>;
+  selectRole: (policyKey: string, index: number) => void;
   selectedForExport: Set<string>;
   setSelectedForExport: React.Dispatch<React.SetStateAction<Set<string>>>;
   runAnalysis: () => void;
@@ -39,8 +43,20 @@ export const useAnalysis = ({
   includeCustomRoles,
   planFromScratch,
 }: UseAnalysisProps): UseAnalysisResult => {
-  const [results, setResults] = useState<MigrationAnalysis[]>([]);
-  const [selectedRoles, setSelectedRoles] = useState<Record<string, number>>({});
+  const [request, setRequest] = useState<AnalysisRequest | null>(null);
+  const { results, status, error } = useAnalysisWorker(request);
+  const [overrides, setOverrides] = useState<Record<string, number>>({});
+  const selectRole = useCallback((policyKey: string, index: number) => {
+    setOverrides((prev) => ({ ...prev, [policyKey]: index }));
+  }, []);
+  const selectedRoles = useMemo(() => {
+    const indices: Record<string, number> = {};
+    for (const result of results) {
+      const key = getPolicyKey(result.originalPolicy);
+      indices[key] = overrides[key] ?? Math.max(0, pickRecommendedIndex(result.recommendations));
+    }
+    return indices;
+  }, [results, overrides]);
   // Use names as they arrive, but freeze the selection once the user edits it.
   const [manualSelection, setManualSelection] = useState<Set<string> | null>(null);
   const selectedForExport = useMemo(() => manualSelection ?? new Set(
@@ -54,28 +70,26 @@ export const useAnalysis = ({
   const runAnalysis = useCallback(() => {
     if (!selectedVault) throw new Error('Select a Key Vault before running analysis.');
 
-    const enhancedAnalysis = analyzeVault(selectedVault, availableRoles, roleAssignments, includeCustomRoles, planFromScratch);
-    const defaults: Record<string, number> = {};
-    enhancedAnalysis.forEach((analysis) => {
-      const key = getPolicyKey(analysis.originalPolicy);
-      defaults[key] = Math.max(0, pickRecommendedIndex(analysis.recommendations));
+    setRequest({
+      vault: selectedVault, roles: availableRoles, assignments: roleAssignments,
+      includeCustomRoles, planFromScratch,
     });
-
-    setResults(enhancedAnalysis);
-    setSelectedRoles(defaults);
+    setOverrides({});
     setManualSelection(null);
   }, [selectedVault, includeCustomRoles, planFromScratch, roleAssignments, availableRoles]);
 
   const clearResults = useCallback(() => {
-    setResults([]);
-    setSelectedRoles({});
+    setRequest(null);
+    setOverrides({});
     setManualSelection(null);
   }, []);
 
   return {
     results,
+    status,
+    error,
     selectedRoles,
-    setSelectedRoles,
+    selectRole,
     selectedForExport,
     setSelectedForExport,
     runAnalysis,
